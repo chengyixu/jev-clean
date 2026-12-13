@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4 — sudo runs the cleanup
+
+- **`sudo jev-clean` works after the password.** Clean, Status, apply, restore, and the model use the account that typed the password. They do not look at `/var/root`, and a bare root shell is refused.
+- **Trash and state stay yours.** Files created during that sudo session are given back to your user, so the next run without sudo can open them.
+- **Owner commands stay yours.** npm, uv, pip, pnpm, and Go run as your user, not as root.
+- **Traces ask once.** `jev-clean traces` asks for the password through sudo, then deletes only the same aged diagnostic files as before.
+
 ## 0.4.3 — Root traces, one archive, and owner commands
 
 - **System traces.** `jev-clean traces --confirm TRACES` deletes diagnostic files older than 7 days. It is the only command that may run as root. It unlinks regular files under `/private/var/db/diagnostics`, `/private/var/db/DiagnosticPipeline`, and `/private/var/log`. It refuses new files, other suffixes, symlinks, and every other path. The model and Trash still refuse to run as root.

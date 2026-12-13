@@ -17,6 +17,7 @@ from pathlib import Path
 from jev_clean.application.service import audit, execute_selection, load_plan, save_plan
 from jev_clean.infrastructure import native
 from jev_clean.infrastructure.model import verify_model_ready
+from jev_clean.infrastructure.operator import operator_home
 from jev_clean.infrastructure.run_lock import single_run
 from jev_clean.infrastructure.trash import TrashStore
 from jev_clean.infrastructure.update import check_update, installed_version
@@ -71,7 +72,7 @@ def parser() -> argparse.ArgumentParser:
     )
     traces = sub.add_parser(
         "traces",
-        help="Delete diagnostic files older than 7 days. Runs as root, or asks sudo -n.",
+        help="Delete diagnostic files older than 7 days. Asks for your password once, then runs as root.",
     )
     traces.add_argument("--confirm", help="After human authorization: literal TRACES")
     return p
@@ -205,6 +206,15 @@ def dispatch(args: argparse.Namespace, home: Path) -> int:
     elif args.command == "traces":
         from jev_clean.infrastructure.system_traces import delete_traces, discover_traces
 
+        if os.geteuid() != 0:
+            confirm("TRACES", getattr(args, "confirm", None))
+            if not sys.stdin.isatty():
+                raise ValueError("Type your password with `sudo jev-clean traces --confirm TRACES`")
+            executable = shutil.which("jev-clean") or sys.argv[0]
+            os.execv(
+                "/usr/bin/sudo",
+                ["/usr/bin/sudo", "--", executable, "traces", "--confirm", "TRACES"],
+            )
         confirm("TRACES", getattr(args, "confirm", None))
         found = discover_traces()
         emit({"found": len(found), **delete_traces(found)})
@@ -227,12 +237,8 @@ def terminate_on_sigterm() -> None:
 def main(argv: list[str] | None = None) -> int:
     terminate_on_sigterm()
     args = parser().parse_args(argv)
-    home = Path.home()
     try:
-        if os.geteuid() == 0 and args.command != "traces":
-            raise ValueError(
-                "Root may run only `jev-clean traces`. The model, Trash, and npm/uv/pip cleanup stay unprivileged."
-            )
+        home = operator_home() if os.geteuid() == 0 and args.command != "traces" else Path.home()
         locked = args.command in (None, "tui", "clean", "status", "apply") or (
             args.command == "doctor" and args.verify_model
         )

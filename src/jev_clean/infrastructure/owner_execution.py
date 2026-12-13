@@ -8,9 +8,17 @@ from jev_clean.infrastructure import owner_tools
 from jev_clean.infrastructure.scanner import fingerprint, no_symlink_ancestors
 
 
+def _as_operator(argv: list[str]) -> list[str]:
+    """npm/uv/pip must run as the invoking user. Root would prune /var/root, not their cache."""
+    if os.geteuid() != 0:
+        return argv
+    user = os.environ.get("SUDO_USER") or ""
+    if not user or user == "root":
+        raise ValueError("Run sudo jev-clean from your user account. A root shell has no home to clean.")
+    return ["/usr/bin/sudo", "-u", user, "-H", "--", *argv]
+
+
 def prune_selected(item, *, runner=subprocess.run):
-    if os.geteuid() == 0:
-        raise ValueError("Never execute cleanup as root")
     if item.operation != "owner_prune" or item.owner_tool not in owner_tools.OWNER_INTERFACES:
         raise ValueError("Unsupported owner operation")
     observation = next(
@@ -30,7 +38,7 @@ def prune_selected(item, *, runner=subprocess.run):
         raise ValueError("Owner cache identity changed")
     # argv comes ONLY from fresh installed owner discovery; never item evidence.
     result = runner(
-        observation["argv"],
+        _as_operator(list(observation["argv"])),
         capture_output=True,
         text=True,
         timeout=120,

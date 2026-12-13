@@ -1,7 +1,9 @@
-"""Root may delete only aged diagnostic files, and nothing else."""
+"""Root deletes only aged diagnostic files. A normal run asks for the password once."""
 
 import os
 from pathlib import Path
+
+import pytest
 
 from jev_clean.cli import main
 from jev_clean.infrastructure.system_traces import MIN_AGE_SECONDS, delete_traces, discover_traces
@@ -45,28 +47,40 @@ def test_traces_delete_an_old_diagnostic_and_refuse_everything_else(tmp_path):
     assert str(outside) in result["refused"]
 
 
-def test_without_root_traces_call_sudo_unlink_and_keep_the_file_on_failure(tmp_path):
+def test_without_root_traces_are_not_deleted(tmp_path):
     root = tmp_path / "diagnostics"
     root.mkdir()
     old = root / "old.tracev3"
     _aged(old)
     now = old.stat().st_mtime + MIN_AGE_SECONDS + 10
-    calls = []
-
-    def sudo(argv, **_kwargs):
-        calls.append(argv)
-        return type("Result", (), {"returncode": 1})()
-
-    result = delete_traces([old], now=now, roots=(root,), privileged=False, sudo=sudo)
-    assert calls == [["/usr/bin/sudo", "-n", "/usr/bin/unlink", str(old)]]
+    result = delete_traces([old], now=now, roots=(root,), privileged=False)
     assert result["failed"] == [str(old)]
+    assert result["deleted"] == []
     assert old.exists()
 
 
-def test_root_can_run_traces_and_cannot_run_the_model(monkeypatch, capsys):
+def test_traces_asks_for_the_password_once(monkeypatch):
+    calls = []
+
+    def execv(path, argv):
+        calls.append((path, argv))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(os, "execv", execv)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    with pytest.raises(SystemExit):
+        main(["traces", "--confirm", "TRACES"])
+    assert calls[0][0] == "/usr/bin/sudo"
+    assert "-n" not in calls[0][1]
+    assert calls[0][1][-3:] == ["traces", "--confirm", "TRACES"]
+
+
+def test_root_traces_run_and_a_bare_root_shell_cannot_clean(monkeypatch, capsys):
     monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.delenv("SUDO_UID", raising=False)
     assert main(["clean", "--demo", "--json"]) == 1
-    assert "Root may run only" in capsys.readouterr().err
+    assert "your user account" in capsys.readouterr().err
 
     monkeypatch.setattr("jev_clean.infrastructure.system_traces.discover_traces", lambda: [])
     monkeypatch.setattr(

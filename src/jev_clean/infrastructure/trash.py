@@ -1,4 +1,7 @@
-"""User-only, file-level, journaled Trash moves. No recursive deletes, no root."""
+"""File-level, journaled Trash moves. No recursive deletes.
+
+A sudo session cleans the invoking user's files. New state is handed back to that user.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from pathlib import Path
 
 from jev_clean.domain.models import Candidate, Fingerprint, MoveResult
 from jev_clean.domain.policy import ALREADY_GONE, apply_policy
+from jev_clean.infrastructure.operator import hand_back, operator_uid
 from jev_clean.infrastructure.resource_tree import directory_fd, rename_exclusive, tree_manifest
 from jev_clean.infrastructure.scanner import fingerprint, no_symlink_ancestors
 
@@ -22,8 +26,10 @@ def secure_dir(path: Path) -> None:
     if not no_symlink_ancestors(path):
         raise ValueError("Symlink in private state/Trash path")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.geteuid() == 0 and path.lstat().st_uid == 0:
+        hand_back(path)
     st = path.stat()
-    if st.st_uid != os.getuid() or st.st_mode & 0o022:
+    if st.st_uid != operator_uid() or st.st_mode & 0o022:
         raise ValueError("Private directory must be owned and not writable by other users")
 
 
@@ -39,6 +45,7 @@ def save_private(path: Path, data: dict) -> None:
                 os.fsync(output.fileno())
             os.rename(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
             os.fsync(parent)
+            hand_back(path)
         finally:
             try:
                 os.unlink(temporary, dir_fd=parent)
@@ -55,7 +62,7 @@ def read_private(path: Path) -> dict:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
         with os.fdopen(fd) as source:
             st = os.fstat(source.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > PRIVATE_FILE_LIMIT:
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != operator_uid() or st.st_size > PRIVATE_FILE_LIMIT:
                 raise ValueError("Invalid report/journal file")
             return json.load(source)
 
@@ -67,11 +74,10 @@ class TrashStore:
 
     @contextmanager
     def locked(self):
-        if os.geteuid() == 0:
-            raise ValueError("Never run cleanup as root")
         secure_dir(self.state)
         with directory_fd(self.state) as parent:
             fd = os.open(".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+            hand_back(self.state / ".lock")
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 yield
@@ -115,7 +121,7 @@ class TrashStore:
                                     raise ValueError("Resource membership changed since review")
                             elif not stat.S_ISREG(current.st_mode):
                                 raise ValueError("Executor requires a regular file or reviewed directory")
-                            if current.st_uid != os.getuid():
+                            if current.st_uid != operator_uid():
                                 raise ValueError("Executor requires current-user ownership")
                             active = (
                                 None
@@ -212,7 +218,7 @@ class TrashStore:
                                 old.nlink,
                             ):
                                 raise ValueError("Staged file changed")
-                            if st.st_uid != os.getuid():
+                            if st.st_uid != operator_uid():
                                 raise ValueError("Unsafe staged owner")
                             if entry.get("unit") == "directory":
                                 if not stat.S_ISDIR(st.st_mode) or not entry.get("manifest_digest"):

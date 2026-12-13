@@ -164,6 +164,11 @@ def provision_cleanup_adapter() -> Path:
             os.fsync(output.fileno())
         verify_cleanup_adapter(temporary)
         os.replace(temporary, target)
+        from jev_clean.infrastructure.operator import hand_back
+
+        hand_back(target)
+        if os.geteuid() == 0 and target.parent.lstat().st_uid == 0:
+            hand_back(target.parent)
     finally:
         temporary.unlink(missing_ok=True)
     return target
@@ -178,7 +183,12 @@ def cleanup_adapter_path() -> Path:
     if not path.is_file() or not no_symlink_ancestors(path):
         raise ValueError("Unsafe learned adapter path; refusing symlink or non-file")
     info = path.stat()
-    if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
+    from jev_clean.infrastructure.operator import hand_back, operator_uid
+
+    if os.geteuid() == 0 and info.st_uid == 0:
+        hand_back(path)
+        info = path.stat()
+    if info.st_uid != operator_uid() or info.st_nlink != 1 or info.st_mode & 0o022:
         raise ValueError("Unsafe learned adapter ownership/links/permissions")
     verify_cleanup_adapter(path)
     return path

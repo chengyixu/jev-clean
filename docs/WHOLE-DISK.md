@@ -23,7 +23,7 @@ Scanning everything does not mean deleting everything. The model alone decides d
 - The scanner's own growing journal is explicitly excluded to avoid self-inventory feedback.
 - Permission and I/O gaps are recorded. “Walk finished” means traversal ended; it does **not** imply every protected path was accessible or that coverage was complete.
 
-Sudo uses fixed native `find`/`stat` read operations. The app, model and cleanup executor never run as root. Paths are NUL-delimited and native stat results use numeric ordinals, not parseable filenames. Original identities are rechecked before any user-approved mutation.
+Sudo uses fixed native `find`/`stat` read operations. `sudo jev-clean` cleans the invoking user's home; it does not clean `/var/root`. Paths are NUL-delimited and native stat results use numeric ordinals, not parseable filenames. Original identities are rechecked before any user-approved mutation.
 
 ## Scalable inference, not fabricated counts
 

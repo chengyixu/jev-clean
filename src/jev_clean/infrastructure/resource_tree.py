@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from jev_clean.domain.models import Cancelled
+from jev_clean.infrastructure.operator import operator_uid
 from jev_clean.infrastructure.paths import directory_fd as directory_fd
 from jev_clean.infrastructure.scanner import fingerprint
 
@@ -37,7 +38,7 @@ def tree_manifest(path: Path, *, cancelled: Callable[[], bool] = lambda: False) 
     seen: set[tuple[int, int]] = set()
     with directory_fd(path) as root:
         before = os.fstat(root)
-        if before.st_uid != os.getuid():
+        if before.st_uid != operator_uid():
             raise ValueError("Resource is not current-user owned")
         size = before.st_blocks * 512
 
@@ -50,7 +51,7 @@ def tree_manifest(path: Path, *, cancelled: Callable[[], bool] = lambda: False) 
             dirs.sort()
             for name in sorted([*dirs, *files]):
                 st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if st.st_dev != before.st_dev or st.st_uid != os.getuid():
+                if st.st_dev != before.st_dev or st.st_uid != operator_uid():
                     raise ValueError("Resource crosses a filesystem/ownership boundary")
                 if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)):
                     raise ValueError("Special entry in selected resource")

@@ -27,6 +27,7 @@ from jev_clean.domain.policy import ALREADY_GONE, apply_policy
 from jev_clean.infrastructure import native, owner_tools
 from jev_clean.infrastructure.evidence import EvidenceCollector
 from jev_clean.infrastructure.model import LayaAdvisor, mlx_peak_memory
+from jev_clean.infrastructure.operator import operator_uid
 from jev_clean.infrastructure.owner_execution import prune_selected
 from jev_clean.infrastructure.resource_tree import tree_manifest
 from jev_clean.infrastructure.resources import directory_evidence
@@ -74,7 +75,7 @@ def demo_report(home: Path, mode: str, advisor: LayaAdvisor, progress: Callable[
             kind,
             size,
             age * 86400,
-            Fingerprint(1, i + 1, size, 0, 0, os.getuid(), 1),
+            Fingerprint(1, i + 1, size, 0, 0, operator_uid(), 1),
             True,
             False,
             True,
@@ -343,7 +344,7 @@ def _refresh_selection(
                 owner_tool=item.owner_tool,
                 action_evidence=observation["state"],
                 allocated_bytes=item.allocated_bytes,
-                execution_issue="" if fresh.fingerprint.uid == os.getuid() else fresh.execution_issue,
+                execution_issue="" if fresh.fingerprint.uid == operator_uid() else fresh.execution_issue,
             )
         elif item.operation != "trash":
             raise ValueError("Unknown cleanup operation")
@@ -369,7 +370,7 @@ def _refresh_selection(
                 manifest_digest=digest,
                 member_count=count,
                 allocated_bytes=size,
-                execution_issue="" if fresh.fingerprint.uid == os.getuid() else fresh.execution_issue,
+                execution_issue="" if fresh.fingerprint.uid == operator_uid() else fresh.execution_issue,
                 evidence=facts,
                 open_file=None
                 if handles is None

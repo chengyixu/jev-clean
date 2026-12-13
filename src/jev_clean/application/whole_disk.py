@@ -6,7 +6,6 @@ No default file/directory/time cap. Exact model-input cache reuse is reported se
 from __future__ import annotations
 
 import hashlib
-import os
 import stat
 import time
 from collections import Counter
@@ -28,6 +27,7 @@ from jev_clean.infrastructure.decision_cache import DecisionCache
 from jev_clean.infrastructure.disk_walk import FileMeta, walk_privileged, walk_user
 from jev_clean.infrastructure.evidence import EvidenceCollector
 from jev_clean.infrastructure.model import state_for
+from jev_clean.infrastructure.operator import operator_uid
 from jev_clean.infrastructure.paths import aliases_covered_elsewhere, firmlinks, logical_path
 from jev_clean.infrastructure.scanner import no_symlink_ancestors
 from jev_clean.infrastructure.volumes import DiskScope, normalize_roots, startup_scope
@@ -66,7 +66,7 @@ def candidate(
         None if opened is None else str(path) in opened,
         evidence=facts,
         execution_issue="Current-user staging cannot act for another owner"
-        if meta.uid != os.getuid()
+        if meta.uid != operator_uid()
         else "",
     )
 

@@ -14,6 +14,7 @@ import stat
 from pathlib import Path
 
 from jev_clean.domain.models import DisposalEvidence
+from jev_clean.infrastructure.operator import operator_uid
 from jev_clean.infrastructure.paths import directory_fd
 
 CACHE_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
@@ -37,7 +38,7 @@ def observe_disposal(path: Path, home: Path, *, directory: bool) -> DisposalEvid
                     st = os.fstat(marker)
                     if (
                         not stat.S_ISREG(st.st_mode)
-                        or st.st_uid != os.getuid()
+                        or st.st_uid != operator_uid()
                         or st.st_nlink != 1
                         or st.st_mode & 0o022
                     ):

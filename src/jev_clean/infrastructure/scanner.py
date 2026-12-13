@@ -14,6 +14,7 @@ from jev_clean.domain.models import Candidate, Fingerprint, ScanReport
 from jev_clean.domain.policy import apply_policy
 from jev_clean.infrastructure.disposal import observe_disposal
 from jev_clean.infrastructure.evidence import EvidenceCollector
+from jev_clean.infrastructure.operator import operator_uid
 
 
 def fingerprint(st: os.stat_result) -> Fingerprint:
@@ -56,7 +57,7 @@ def candidate_from_stat(
         evidence=facts,
         disposal=disposal,
         execution_issue="Current-user staging cannot act for another owner"
-        if st.st_uid != os.getuid()
+        if st.st_uid != operator_uid()
         else "",
     )
     return apply_policy(item)

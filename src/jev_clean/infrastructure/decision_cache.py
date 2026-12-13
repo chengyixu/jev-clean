@@ -24,6 +24,7 @@ from jev_clean.infrastructure.model import (
     QUESTIONS,
     parse_prediction,
 )
+from jev_clean.infrastructure.operator import hand_back, operator_uid
 from jev_clean.infrastructure.scanner import no_symlink_ancestors
 from jev_clean.infrastructure.trash import secure_dir
 
@@ -41,10 +42,12 @@ class DecisionCache(AbstractContextManager):
             if not no_symlink_ancestors(path):
                 raise ValueError("Symlink decision cache refused")
             if path.exists():
+                if os.geteuid() == 0 and path.lstat().st_uid == 0:
+                    hand_back(path)
                 info = path.lstat()
                 if (
                     not stat.S_ISREG(info.st_mode)
-                    or info.st_uid != os.getuid()
+                    or info.st_uid != operator_uid()
                     or info.st_nlink != 1
                     or info.st_mode & 0o022
                 ):
@@ -61,8 +64,12 @@ class DecisionCache(AbstractContextManager):
         if not self.path.exists():
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             os.close(fd)
+            hand_back(self.path)
         self.db = sqlite3.connect(self.path)
         os.chmod(self.path, 0o600)
+        for sidecar in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+            if sidecar.exists() and os.geteuid() == 0 and sidecar.lstat().st_uid == 0:
+                hand_back(sidecar)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("CREATE TABLE IF NOT EXISTS decisions (key TEXT PRIMARY KEY, result TEXT NOT NULL)")
         self.db.execute(

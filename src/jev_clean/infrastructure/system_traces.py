@@ -1,15 +1,13 @@
 """Delete aged system diagnostic files. Nothing else.
 
-Root is allowed for this module only. The model, Trash, and owner-cache
-commands stay unprivileged. A path is deleted only when every check below
-is true immediately before unlink.
+The CLI asks for the sudo password once, then this module unlinks as root.
+A path is deleted only when every check below is true immediately before unlink.
 """
 
 from __future__ import annotations
 
 import os
 import stat
-import subprocess
 import time
 from pathlib import Path
 
@@ -97,7 +95,6 @@ def delete_traces(
     roots: tuple[Path, ...] = TRACE_ROOTS,
     unlink=os.unlink,
     privileged: bool | None = None,
-    sudo=None,
 ) -> dict:
     """Unlink only paths that still pass trace_allowed at the moment of deletion."""
     now = time.time() if now is None else now
@@ -115,20 +112,11 @@ def delete_traces(
             refused.append(str(path))
             continue
         try:
-            if privileged:
-                unlink(path)
-            else:
-                runner = sudo or subprocess.run
-                result = runner(
-                    ["/usr/bin/sudo", "-n", "/usr/bin/unlink", str(path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                if result.returncode != 0:
-                    failed.append(str(path))
-                    continue
+            if not privileged:
+                failed.append(str(path))
+                continue
+            unlink(path)
             deleted.append(str(path))
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError:
             failed.append(str(path))
     return {"deleted": deleted, "refused": refused, "failed": failed}
