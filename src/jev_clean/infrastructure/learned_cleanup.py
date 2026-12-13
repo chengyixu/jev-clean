@@ -78,6 +78,18 @@ FORMAT_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
         "archive formats; contents and other copies unknown",
     ),
     (
+        frozenset(".gz .bz2 .tbz .tbz2 .crate".split()),
+        "package-archive formats; contents and other copies unknown",
+    ),
+    (
+        frozenset(".tracev3 .asl .diag .ips .crash .spin".split()),
+        "diagnostic trace or crash-report formats; a support case may still need them",
+    ),
+    (
+        frozenset(".pyc .pyo".split()),
+        "bytecode or compiler-cache formats; the source that produced them is not in this sample",
+    ),
+    (
         frozenset(".emlx .eml .mbox".split()),
         "mail or message formats; server or other copies unknown",
     ),

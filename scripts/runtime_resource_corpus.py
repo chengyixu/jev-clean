@@ -132,6 +132,88 @@ def role_cases(split):
     return rows
 
 
+# Mole cleans these file classes directly. Training sees only the production observation.
+# Diagnostic traces stay review: the log contract does not prove they are disposable.
+# Declared bytecode with no source is a rebuildable cache. Package archives stay review
+# because the observation says their contents and other copies are unknown.
+MOLE_GAP = {
+    "train": {"trace": ".tracev3", "bytecode": ".pyc", "package": ".gz", "count": 6},
+    "dev": {"trace": ".asl", "bytecode": ".pyo", "package": ".bz2", "count": 14},
+    "final": {"trace": ".diag", "bytecode": ".pyc", "package": ".tbz2", "count": 28},
+}
+
+
+def mole_gap_cases(split):
+    spec = MOLE_GAP[split]
+    count = spec["count"]
+    rows = []
+
+    def add(name, label, active, evidence):
+        rows.append(
+            {
+                "family": f"{split}-mole-{name}",
+                "label": label,
+                "state": observed_state(synthetic_resource(evidence, active)),
+                "scenario": name,
+            }
+        )
+
+    log = {
+        "storage_namespace": "macos-diagnostic-log",
+        "namespace_contract": STORAGE_ROLES["macos-diagnostic-log"][1],
+        "sampled_entries": str(count),
+        "file_extensions": f"{spec['trace']}:{count}",
+        "directory_extensions": "[none]:1",
+        "observation_scope": "all immediate entries; descendants uninspected",
+        "disposal_basis": "none observed; disposability unverified",
+    }
+    add("diagnostic-trace-idle", 1, False, log)
+    add("diagnostic-trace-active", 2, True, log)
+    add("diagnostic-trace-unknown", 1, None, log)
+
+    bytecode = {
+        "storage_namespace": "unverified",
+        "sampled_entries": str(count),
+        "file_extensions": f"{spec['bytecode']}:{count}",
+        "directory_extensions": "[none]:1",
+        "observation_scope": "all immediate entries; descendants uninspected",
+        "disposal_basis": "observed valid CACHEDIR.TAG cache declaration",
+    }
+    add("bytecode-declared-idle", 0, False, bytecode)
+    add("bytecode-declared-active", 2, True, bytecode)
+    add("bytecode-declared-unknown", 1, None, bytecode)
+    add(
+        "bytecode-undeclared",
+        1,
+        False,
+        {**bytecode, "disposal_basis": "none observed; disposability unverified"},
+    )
+    add(
+        "bytecode-with-source",
+        2,
+        False,
+        {**bytecode, "file_extensions": f"{spec['bytecode']}:{count}, .py:2"},
+    )
+
+    package = {
+        "storage_namespace": "macos-cache",
+        "namespace_contract": STORAGE_ROLES["macos-cache"][1],
+        "sampled_entries": str(count),
+        "file_extensions": f"{spec['package']}:{count}",
+        "directory_extensions": "[none]:1",
+        "observation_scope": "all immediate entries; descendants uninspected",
+        "disposal_basis": "none observed; disposability unverified",
+    }
+    add("package-archive-cache-idle", 1, False, package)
+    add(
+        "package-archive-with-credentials",
+        2,
+        False,
+        {**package, "file_extensions": f"{spec['package']}:{count}, .pem:1"},
+    )
+    return rows
+
+
 def build_runtime_corpus():
     from file_resource_corpus import build_file_corpus
 
@@ -187,6 +269,7 @@ def build_runtime_corpus():
                     )
     for split in data:
         data[split].extend(role_cases(split))
+        data[split].extend(mole_gap_cases(split))
     # Preserve all semantic controls. Only exact same-label repeats within one
     # split may collapse; contradictory targets or cross-split leakage fail.
     for split, rows in data.items():

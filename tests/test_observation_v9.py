@@ -140,6 +140,9 @@ def test_scan_and_selection_refresh_give_the_model_the_same_input(tmp_path, monk
         (".vmdk:1", "model or disk-image formats"),
         (".flac:12", "media or photo-library formats"),
         (".xcodeproj:1", "source or repository formats"),
+        (".gz:4, .bz2:1", "package-archive formats"),
+        (".tracev3:8", "diagnostic trace or crash-report formats"),
+        (".pyc:5", "bytecode or compiler-cache formats"),
     ],
 )
 def test_common_personal_formats_are_recognized(suffixes, phrase):

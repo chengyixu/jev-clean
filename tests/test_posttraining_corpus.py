@@ -97,3 +97,41 @@ def test_every_verified_role_has_matched_activity_and_personal_format_counterfac
                 assert len(personal) >= 5 and all(r["label"] == 1 for r in personal)
         repository = [r for r in rows if r["scenario"] == "cache-personal-repository"]
         assert repository and "source or repository formats" in repository[0]["state"]
+
+
+def test_mole_gap_classes_use_production_observations_and_safe_labels(monkeypatch):
+    """File classes Mole deletes are visible to training, without a root-delete label."""
+    experiment(monkeypatch)
+    from laya_cleanup_experiment import validate_splits
+    from runtime_resource_corpus import build_runtime_corpus
+
+    corpus = build_runtime_corpus()
+    validate_splits(corpus)
+    expected = {
+        "diagnostic-trace-idle": 1,
+        "diagnostic-trace-active": 2,
+        "diagnostic-trace-unknown": 1,
+        "bytecode-declared-idle": 0,
+        "bytecode-declared-active": 2,
+        "bytecode-declared-unknown": 1,
+        "bytecode-undeclared": 1,
+        "bytecode-with-source": 2,
+        "package-archive-cache-idle": 1,
+        "package-archive-with-credentials": 2,
+    }
+    phrases = {
+        "diagnostic-trace-idle": "diagnostic trace or crash-report formats",
+        "bytecode-declared-idle": "bytecode or compiler-cache formats",
+        "bytecode-with-source": "source or repository formats",
+        "package-archive-cache-idle": "package-archive formats",
+        "package-archive-with-credentials": "credential or recovery-related formats",
+    }
+    for split, rows in corpus.items():
+        by = {row["scenario"]: row for row in rows}
+        for scenario, label in expected.items():
+            assert by[scenario]["label"] == label, (split, scenario)
+            assert "/synthetic/resource" not in by[scenario]["state"]
+        for scenario, phrase in phrases.items():
+            assert phrase in by[scenario]["state"], (split, scenario)
+        assert "move the entire resource to Trash" in by["diagnostic-trace-idle"]["state"]
+        assert "root" not in by["diagnostic-trace-idle"]["state"].lower()
