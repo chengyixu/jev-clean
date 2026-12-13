@@ -14,7 +14,7 @@ def installed_version() -> str:
     try:
         return version("jev-clean")
     except PackageNotFoundError:
-        return "0.4.2"
+        return "0.4.3"
 
 
 def latest_version(data: dict) -> str:

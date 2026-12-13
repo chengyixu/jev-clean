@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 — Root traces, one archive, and owner commands
+
+- **System traces.** `jev-clean traces --confirm TRACES` deletes diagnostic files older than 7 days. It is the only command that may run as root. It unlinks regular files under `/private/var/db/diagnostics`, `/private/var/db/DiagnosticPipeline`, and `/private/var/log`. It refuses new files, other suffixes, symlinks, and every other path. The model and Trash still refuse to run as root.
+- **One archive.** A folder that contains an archive and anything else is no longer one deletion. Each archive file is its own candidate. The folder itself cannot be moved to Trash.
+- **Owner commands.** When the model chooses remove for an idle npm, uv, pip, pnpm, or Go store, that owner command stays in the plan. Apply runs the tool's own command after `--confirm CLEAN`. It does not move the store to Trash.
+
 ## 0.4.2 — One vanished item never stops a cleanup
 
 - **Fixed: a confirmed cleanup could clean nothing.** On a real run, 154 resources (about 18 GB) were confirmed, one `.ruff_cache` was deleted by its own tool after the scan, and the whole cleanup reported "0 items cleaned. 1 skipped." Every item is now checked on its own just before it moves. An item that was deleted or moved since the scan is skipped as "Already gone", a changed item is skipped with its reason, and a new model answer other than remove skips only that item. All other items still pass every identity, manifest, activity and model check and move to the Trash. Invalid model output still stops the whole operation.

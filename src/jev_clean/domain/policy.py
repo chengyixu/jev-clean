@@ -12,6 +12,29 @@ from jev_clean.domain.models import Candidate, Decision
 
 OWNER_STORE_ISSUE = "owner-managed store: only the owner-native operation is supported"
 ALREADY_GONE = "Already gone: deleted or moved since the scan"
+MIXED_ARCHIVE_ISSUE = "mixed directory; select an archive file instead of the whole directory"
+# One home for archive suffixes. Observation text and the mixed-folder split both use it.
+PACKAGE_ARCHIVE_SUFFIXES = frozenset(".zip .tar .tgz .7z .rar .xip .gz .bz2 .tbz .tbz2 .crate".split())
+
+
+def _suffix_tokens(value: str) -> set[str]:
+    found = set()
+    for component in str(value).split(",")[:8]:
+        suffix, sep, _count = component.strip().rpartition(":")
+        if sep:
+            found.add(suffix)
+    return found
+
+
+def mixed_archive_directory(item: Candidate) -> bool:
+    """A folder that holds an archive and something else is not one deletion."""
+    if item.unit != "directory" or item.operation != "trash":
+        return False
+    files = _suffix_tokens(item.evidence.get("file_extensions", ""))
+    directories = _suffix_tokens(item.evidence.get("directory_extensions", ""))
+    archives = files & PACKAGE_ARCHIVE_SUFFIXES
+    other = (files - PACKAGE_ARCHIVE_SUFFIXES - {"[none]"}) | (directories - {"[none]"})
+    return bool(archives and other)
 
 
 def apply_policy(
@@ -33,6 +56,8 @@ def apply_policy(
         path.is_relative_to(store) or store.is_relative_to(path) for store in owner_stores
     ):
         execution_issue = OWNER_STORE_ISSUE
+    elif item.operation == "trash" and not execution_issue and mixed_archive_directory(item):
+        execution_issue = MIXED_ARCHIVE_ISSUE
     eligible = not execution_issue
     # This validates the typed answer, not a confidence threshold or classification rule.
     recommended = bool(

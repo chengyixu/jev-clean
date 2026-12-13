@@ -9,8 +9,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from jev_clean.domain.models import Candidate
+from jev_clean.domain.policy import PACKAGE_ARCHIVE_SUFFIXES
 from jev_clean.infrastructure.disposal import observe_disposal
-from jev_clean.infrastructure.evidence import EvidenceCollector, observe_children
+from jev_clean.infrastructure.evidence import EvidenceCollector, name_token, observe_children
 from jev_clean.infrastructure.native import THROTTLED_IO, _collect, _stream_du, du_command
 from jev_clean.infrastructure.paths import aliases_covered_elsewhere, firmlinks, logical_path
 from jev_clean.infrastructure.resource_tree import directory_fd
@@ -176,7 +177,9 @@ def discover_resources(
                             pending.extend((c, False) for c in sorted(children, reverse=True))
                             continue
                     # An empty directory is also an observed resource.
+                    # A mixed folder stays ineligible as a whole; each archive file is its own resource.
                     result.paths.append(logical)
+                    result.paths.extend(archive_files_if_mixed(p))
                 elif stat.S_ISREG(st.st_mode):
                     result.paths.append(logical)
                 else:
@@ -186,6 +189,24 @@ def discover_resources(
     # Aliases may have produced the same logical label. Never count it twice.
     result.paths = list(dict.fromkeys(result.paths))
     return result
+
+
+def archive_files_if_mixed(path: Path) -> list[Path]:
+    """Immediate archive files only when the directory also holds something else."""
+    archives: list[Path] = []
+    other = False
+    try:
+        with directory_fd(path) as fd:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and name_token(entry.name) in PACKAGE_ARCHIVE_SUFFIXES:
+                        archives.append(path / entry.name)
+                    else:
+                        other = True
+    except OSError:
+        return []
+    return archives if archives and other else []
 
 
 def directory_evidence(path: Path, facts: dict[str, str], evidence: EvidenceCollector) -> dict[str, str]:

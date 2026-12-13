@@ -1,4 +1,4 @@
-"""Default Clean candidates and byte totals contain actual paths, not owner commands."""
+"""Owner prune is a real cleanup action. It does not add bytes to the file total."""
 
 from test_whole_disk_scope import Model
 
@@ -27,7 +27,8 @@ def test_owner_actions_live_in_advisories_not_default_file_plan(tmp_path, monkey
     result = investigate_resources(
         tmp_path, Model(), "clean", roots=[root], state_dir=tmp_path / "state", open_paths=set()
     )
-    assert not any(c.operation == "owner_prune" for c in result.candidates)
+    owners = [c for c in result.candidates if c.operation == "owner_prune"]
+    assert len(owners) == 1 and owners[0].selectable and owners[0].owner_tool == "uv"
     assert len(result.stats["owner_advisories"]) == 1
     assert result.stats["owner_advisories"][0]["owner"] == "uv"
     assert result.stats["approved_candidate_bytes"] == 0

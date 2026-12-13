@@ -33,8 +33,11 @@ def test_owner_actions_assessed_before_opaque_tree_measurements(tmp_path, monkey
     assert seen[0] == "owner_prune"
     assert result.stats["owner_actions_assessed"] == 1
     assert result.stats["resources_measured"] == 1
-    assert [c.execution_issue for c in result.candidates] == [OWNER_ISSUE]
-    assert not any(c.selectable for c in result.candidates)
+    trash = [c for c in result.candidates if c.operation == "trash"]
+    owner = [c for c in result.candidates if c.operation == "owner_prune"]
+    assert [c.execution_issue for c in trash] == [OWNER_ISSUE]
+    assert len(owner) == 1 and owner[0].selectable
+    assert not any(c.selectable for c in trash)
     assert len(result.stats["owner_advisories"]) == 1
 
 

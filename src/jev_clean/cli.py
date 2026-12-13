@@ -69,6 +69,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Automatically provision pinned weights if missing, verify checksums and run real inference",
     )
+    traces = sub.add_parser(
+        "traces",
+        help="Delete diagnostic files older than 7 days. Runs as root, or asks sudo -n.",
+    )
+    traces.add_argument("--confirm", help="After human authorization: literal TRACES")
     return p
 
 
@@ -159,7 +164,7 @@ def dispatch(args: argparse.Namespace, home: Path) -> int:
                 "model": model_proof,
                 "platform": platform.system(),
                 "arch": platform.machine(),
-                "root": False,
+                "root": os.geteuid() == 0,
                 "sudo_cached": native.run(["/usr/bin/sudo", "-n", "-v"], 3)[0] == 0,
                 "lsof_available": native.open_files() is not None,
                 "note": "sudo does not bypass Full Disk Access/TCC. No user cleanup performed; model verification may populate its local cache.",
@@ -197,8 +202,14 @@ def dispatch(args: argparse.Namespace, home: Path) -> int:
                 raise RuntimeError("Update installed but model verification failed; not ready")
             emit({"updated": True, "ready": True, "version": info["latest"]})
             return 0
+    elif args.command == "traces":
+        from jev_clean.infrastructure.system_traces import delete_traces, discover_traces
+
+        confirm("TRACES", getattr(args, "confirm", None))
+        found = discover_traces()
+        emit({"found": len(found), **delete_traces(found)})
     elif args.command == "completion":
-        words = "clean status tui apply restore history update doctor completion"
+        words = "clean status tui apply restore history update doctor completion traces"
         if args.shell == "bash":
             print(f"complete -W '{words}' jev-clean")
         elif args.shell == "zsh":
@@ -218,9 +229,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     home = Path.home()
     try:
-        if os.geteuid() == 0:
+        if os.geteuid() == 0 and args.command != "traces":
             raise ValueError(
-                "Run jev-clean as your normal user. It requests sudo only for read-only diagnostics."
+                "Root may run only `jev-clean traces`. The model, Trash, and npm/uv/pip cleanup stay unprivileged."
             )
         locked = args.command in (None, "tui", "clean", "status", "apply") or (
             args.command == "doctor" and args.verify_model

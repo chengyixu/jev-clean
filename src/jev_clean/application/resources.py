@@ -258,7 +258,6 @@ def investigate_resources(
             for c in result.candidates
             if c.operation == "owner_prune"
         ]
-        result.candidates = [c for c in result.candidates if c.operation == "trash"]
         stats["approved_candidate_bytes"] = sum(
             c.allocated_bytes for c in result.candidates if c.selectable and c.operation == "trash"
         )
