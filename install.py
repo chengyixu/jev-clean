@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = "0.4.4"
+VERSION = "0.5.0"
 REPO = "https://github.com/chengyixu/jev-clean"
 
 

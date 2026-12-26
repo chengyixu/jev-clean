@@ -1,5 +1,18 @@
 # Verification record
 
+## 0.5.0 release (2026-12-26)
+
+- Dual-engine functional core: `rattle_core/src/main.rt` + `rattle_core/proofs/Lib.antt` proved with AnTT (`rattle theorem` + `rattle verdict`) and emitted as self-signed Apple Silicon `src/jev_clean/domain/_bin/libjev_clean_rattle.dylib` (`101,104` bytes, `codesign -v -v` valid, linking only `/usr/lib/libSystem.B.dylib`). Exact pure-Python `legacy_core.py` preserved and verified bit-identical across all 5,120 policy cells, 192 journal recovery inputs, 9,504 sampled TUI transitions, treemap geometry splits, usage bars, and category residuals (`tests/test_rattle_differential_properties.py`).
+- Confirmed bugs fixed and locked with regression tests + formal proofs (`decisions-and-risks.md`):
+  - Pre-rename (`pending` unmoved) and mid-restore (`os.link` duplicate hardlink and post-unlink `staged`) Trash journal crash stranding + non-dict malformed entry isolation (`journal_state.py`, `trash.py`).
+  - Root `delete_traces` pathname TOCTOU eliminated via `O_NOFOLLOW | O_DIRECTORY` parent descriptor pinning and `os.unlink(name, dir_fd=parent_fd)` (`system_traces.py`).
+  - TUI shared `cancel_event` overwrite, stale worker generation clobbers, `"done"`-screen `#summary` clipping of `Undo: jev-clean restore <batch_id>`, `DepthScreen` `Esc` report loss, `#search` `Enter` focus return, and cross-thread/sudo `--engine` propagation (`tui_state.py`, `ui/app.py`, `engine.py`, `cli.py`).
+- Machine-checked formal specs & local AST ratchets (no hosted CI):
+  - **Lean 4**: `scripts/export_state_tables.py` exports `formal/lean/Generated.lean` directly from live `rattle` + `legacy` code (`--check` fails on drift); `formal/lean/Proofs.lean` proves **16** universal `decide` theorems with zero `sorry`/axioms.
+  - **TLA+ (TLC)**: `formal/tla/TrashJournalRecovery.tla` and `formal/tla/TuiWorkerLifecycle.tla` (`2` `*_Fixed.cfg` PASS, `2` `*_Buggy*.cfg` FAIL-AS-EXPECTED reproducing v0.4.4 stranding and cancel-event races).
+  - **AST guards (`scripts/repo-guards.sh`)**: Recursive lvalue/dict/`replace` single-owner state-write ratchets, absolute + relative cross-layer import checks, pure domain constant check, `domain` `Any` ratchet (`8/8`), and dylib signature verification.
+- Fresh detached worktree verification: `uv sync --frozen --extra dev`, `sh scripts/build_rattle_core.sh`, and `uv run sh scripts/verify.sh` — **448 tests, 85.41% coverage** in **56.79s** (down from 191.26s un-instrumented baseline), Ruff lint/format, mypy (41 source files, 0 issues), Lean 4, TLC, and `repo-guards.sh` all pass. Built wheel and sdist both include `libjev_clean_rattle.dylib`; `jev-clean doctor` (`active: 'rattle'`) and `jev-clean-legacy doctor` (`active: 'legacy'`) verified. Adapter remains pinned v3; no user files moved or pruned during verification.
+
 ## 0.4.2 release (2026-11-14)
 
 - Live failure reproduced: a real whole-disk run confirmed 154 resources (about 18 GB); one `.ruff_cache` vanished after the scan and 0.4.1 reported "0 items cleaned. 1 skipped." A new Textual pilot test selects all, confirms, removes one item and asserts the old code shows that exact screen; with the fix it shows "2 items cleaned", "1 skipped", the path with "Already gone", the restore command, and the other two items in the Trash.

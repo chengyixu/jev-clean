@@ -9,7 +9,7 @@ Use this skill whenever an edit touches any of the verified subsystems below. Ru
 
 ## Covered Code & Sync Record
 
-- **Base sync commit**: `22ca96e` (`v0.4.4`, branch `feat/rattle-core`)
+- **Base sync commit**: `8eabd7f` (`v0.5.0`)
 - **Covered modules**:
   - `rattle_core/src/main.rt` & `rattle_core/proofs/Lib.antt` — Pure Rattle functional core with AnTT `requires`/`ensures` theorems (`jev_eval_policy`, `jev_journal_can_transition`, `jev_plan_journal_recovery`, `jev_tui_is_busy`, `jev_tui_can_quit`, `jev_tui_reduce`, `jev_treemap_split_horizontal`, `jev_treemap_split_cut`, `jev_usage_bar_filled`, `jev_category_discrepancy`), compiled via `rattle verdict --dylib --bodies` to `src/jev_clean/domain/_bin/libjev_clean_rattle.dylib`.
   - `src/jev_clean/domain/{engine.py,rattle_core.py,legacy_core.py,policy.py,journal_state.py,tui_state.py,storage_map.py,usage.py,models.py}` — Single-owner state machines and dual-engine (`rattle` default + `legacy` pure Python) contracts.
