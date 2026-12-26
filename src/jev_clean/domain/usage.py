@@ -57,5 +57,8 @@ def usage_rows(
 def bar(percent: float | None, width: int = 14) -> str:
     if percent is None:
         return "─" * width
-    filled = round(min(100.0, max(0.0, percent)) * width / 100)
+    from jev_clean.domain import engine
+
+    clamped_bps = round(min(100.0, max(0.0, percent)) * 100)
+    filled = engine.usage_bar_filled(clamped_bps, width)
     return "█" * filled + "░" * (width - filled)

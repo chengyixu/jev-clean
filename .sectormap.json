@@ -11,20 +11,23 @@
     {"id": "ui", "root": "ui"}
   ],
   "behavior": [
-    ["O_NOFOLLOW", "Symlink-safe descriptor traversal"],
-    ["apply_policy", "Learned Laya decision plus native execution readiness"],
+    ["O_NOFOLLOW", "Symlink-safe descriptor traversal for user Trash and root system traces"],
+    ["apply_policy", "Learned Laya decision plus Rattle/AnTT-proved native execution readiness"],
+    ["engine", "Dual-engine pure core: AnTT-proved Rattle MH_DYLIB default + preserved legacy Python"],
+    ["journal_state", "Single-owner Trash journal state machine with pre-rename crash reconciliation"],
+    ["tui_state", "Single-owner discriminated TUI reducer with monotonic request_gen guards"],
     ["observed_state", "Path/name-free typed observations prevent instruction injection"],
     ["prune_selected", "Owner-native cleanup never executes arbitrary plan/model argv"],
     ["CLEANUP_ADAPTER_SHA256", "Pinned actual learned Laya encoder/head provenance"],
     ["EvidenceCollector", "Local metadata observations without disposal labels"],
     ["investigate_resources", "Native resource totals and model-owned resource judgments"],
     ["storage_map", "Shared Status hierarchy separates recorded totals and estimated paths"],
-    ["layout_tiles", "Independent deterministic treemap geometry; no fabricated unknown area"],
+    ["layout_tiles", "Rattle-verified deterministic treemap geometry; no fabricated unknown area"],
     ["merge_status", "Drilldown archives stale parent totals without extending actionable age"],
     ["tree_manifest", "Selected membership sealed before human confirmation"],
     ["rename_exclusive", "Directory staging/restore never overwrites a destination"],
     ["MODEL_REVISION", "Pinned local model provenance"],
     ["scan_complete", "Partial evidence never authorizes cleanup"]
   ],
-  "boundaries_global": ["No root mutations; no model-provided commands; explicit review before user Trash" ]
+  "boundaries_global": ["No root mutations outside verified O_NOFOLLOW traces; no model-provided commands; explicit review before user Trash"]
 }

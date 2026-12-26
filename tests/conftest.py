@@ -46,6 +46,35 @@ def isolate_host_memory_pressure(monkeypatch):
     monkeypatch.setattr(native, "memory_pressure", lambda: 1)
 
 
+@pytest.fixture(autouse=True)
+def isolate_host_system_probes_and_owners(monkeypatch):
+    """Prevent hermetic tests from spawning 15s host-wide lsof/log/diskutil or host npm/pnpm/go/uv CLIs.
+
+    Tests that exercise `native.open_files` or `owner_tools` directly monkeypatch `native.run`
+    or pass explicit `executables={...}`, which continue to run the real production logic.
+    """
+    from jev_clean.infrastructure import native, owner_tools
+
+    real_run = native.run
+    host_wide_probes = {"/usr/sbin/lsof", "/usr/bin/lsof", "/usr/bin/log", "/usr/sbin/diskutil"}
+
+    def hermetic_run(argv: list[str], timeout: float = 30) -> tuple[int, str, str]:
+        target = argv[2] if len(argv) > 2 and argv[0] == "/usr/bin/sudo" and argv[1] == "-n" else argv[0]
+        if target in host_wide_probes:
+            return 0, "", ""
+        return real_run(argv, timeout=timeout)
+
+    real_installed_owners = owner_tools.installed_owners
+
+    def hermetic_installed_owners(executables=None):
+        if executables is None:
+            return {}
+        return real_installed_owners(executables)
+
+    monkeypatch.setattr(native, "run", hermetic_run)
+    monkeypatch.setattr(owner_tools, "installed_owners", hermetic_installed_owners)
+
+
 def prediction(choice="remove"):
     return Decision(
         choice,

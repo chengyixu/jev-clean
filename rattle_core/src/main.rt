@@ -1,0 +1,519 @@
+// Copyright 2026 Nexora
+// SPDX-License-Identifier: Apache-2.0
+//
+// Formally proved pure functional core for `jev-clean`, compiled by Rattle
+// to a self-signed Apple Silicon `arm64-macos` `MH_DYLIB` shared library
+// (`libjev_clean_rattle.dylib`) after machine-checking all AnTT contracts.
+
+#![total]
+
+pub const ABI_VERSION: u32 = 1;
+
+// Execution-readiness issue codes (packed in bits 0..3 of `jev_eval_policy`).
+pub const ISSUE_NONE: u32 = 0;
+pub const ISSUE_EXISTING: u32 = 1;
+pub const ISSUE_UNSUPPORTED_KIND: u32 = 2;
+pub const ISSUE_INCOMPLETE_SCAN: u32 = 3;
+pub const ISSUE_OWNER_STORE: u32 = 4;
+pub const ISSUE_MIXED_ARCHIVE: u32 = 5;
+
+// Decision choices passed to `jev_eval_policy`.
+pub const DECISION_NONE: u8 = 0;
+pub const DECISION_REMOVE: u8 = 1;
+pub const DECISION_REVIEW: u8 = 2;
+pub const DECISION_KEEP: u8 = 3;
+
+// Trash journal entry states (`src/jev_clean/domain/journal_state.py`).
+pub const JOURNAL_PENDING: u8 = 0;
+pub const JOURNAL_STAGED: u8 = 1;
+pub const JOURNAL_RESTORED: u8 = 2;
+pub const JOURNAL_ABORTED_UNMOVED: u8 = 3;
+
+// Trash journal recovery plan actions (`jev_plan_journal_recovery`).
+pub const RECOVERY_SKIP_TERMINAL: u8 = 0;
+pub const RECOVERY_RESTORE_FROM_TRASH: u8 = 1;
+pub const RECOVERY_RECONCILE_UNMOVED: u8 = 2;
+pub const RECOVERY_ERR_SOURCE_EXISTS: u8 = 3;
+pub const RECOVERY_ERR_TRASH_MISSING: u8 = 4;
+pub const RECOVERY_ERR_TRASH_CORRUPT: u8 = 5;
+pub const RECOVERY_ERR_INVALID_STATE: u8 = 6;
+pub const RECOVERY_COMPLETE_RESTORED: u8 = 7;
+pub const RECOVERY_UNLINK_DUPLICATE_TRASH: u8 = 8;
+
+// TUI discriminated session stages (`src/jev_clean/domain/tui_state.py`).
+pub const STAGE_MENU: u8 = 0;
+pub const STAGE_RUNNING: u8 = 1;
+pub const STAGE_REVIEW: u8 = 2;
+pub const STAGE_STATUS: u8 = 3;
+pub const STAGE_PREPARING: u8 = 4;
+pub const STAGE_DELETING: u8 = 5;
+pub const STAGE_DONE: u8 = 6;
+pub const STAGE_ERROR: u8 = 7;
+
+// TUI reducer events.
+pub const EV_START_SCAN: u8 = 0;
+pub const EV_SCAN_OK: u8 = 1;
+pub const EV_SCAN_ERR: u8 = 2;
+pub const EV_START_PREPARE: u8 = 3;
+pub const EV_PREPARE_DONE: u8 = 4;
+pub const EV_START_DELETE: u8 = 5;
+pub const EV_DELETE_OK: u8 = 6;
+pub const EV_DELETE_ERR: u8 = 7;
+pub const EV_ESCAPE_BACK: u8 = 8;
+pub const EV_SUDO_CANCELLED: u8 = 9;
+
+// TUI reducer side-effect tags (packed in `(result / 8) % 8`).
+pub const EFF_NONE: u8 = 0;
+pub const EFF_TRANSITION: u8 = 1;
+pub const EFF_SIGNAL_CANCEL: u8 = 2;
+pub const EFF_CLEAR_REPORT: u8 = 3;
+pub const EFF_PRESERVE_DRILL_PARENT: u8 = 4;
+pub const EFF_ACCEPT_REPORT: u8 = 5;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_rattle_abi_version() -> u32
+    ensures { result ≡ 1 }
+{
+    ABI_VERSION
+}
+
+/// Evaluate `jev-clean` policy and execution readiness.
+///
+/// Packed return encoding:
+///   `issue_code + 16 * recommended + 32 * eligible + 64 * selectable`
+/// where:
+///   - `result % 16` (`result & 0xF`) in `0..=5` is `issue_code`
+///   - `(result / 16) % 2` (`(result >> 4) & 1`) is `recommended`
+///   - `(result / 32) % 2` (`(result >> 5) & 1`) is `eligible`
+///   - `result / 64` (`(result >> 6) & 1`) is `selectable`
+///
+/// Note that `result < 32` implies `eligible == 0` AND `selectable == 0`,
+/// and `result >= 64` holds iff `selectable == 1` (`result == 112`).
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_eval_policy(
+    symlink: bool,
+    regular: bool,
+    is_directory: bool,
+    is_trash_op: bool,
+    scan_complete: bool,
+    owner_store_overlap: bool,
+    mixed_archive: bool,
+    has_existing_issue: bool,
+    decision_kind: u8,
+    remove_prob_positive: bool,
+    remove_prob_argmax: bool,
+) -> u32
+    ensures bounded { result ≤ 112 }
+    ensures symlink_never_eligible { symlink ≡ true → result < 32 }
+    ensures special_file_never_eligible {
+        regular ≡ false → is_directory ≡ false → result < 32
+    }
+    ensures incomplete_never_eligible { scan_complete ≡ false → result < 32 }
+    ensures owner_store_trash_blocked {
+        is_trash_op ≡ true → owner_store_overlap ≡ true → result < 32
+    }
+    ensures mixed_archive_trash_blocked {
+        is_trash_op ≡ true → mixed_archive ≡ true → result < 32
+    }
+    ensures existing_issue_blocked { has_existing_issue ≡ true → result < 32 }
+    ensures selectable_exact_conditions {
+        64 ≤ result →
+            result ≡ 112
+            × (symlink ≡ false)
+            × (scan_complete ≡ true)
+            × (has_existing_issue ≡ false)
+            × (decision_kind ≡ 1)
+            × (remove_prob_positive ≡ true)
+            × (remove_prob_argmax ≡ true)
+    }
+{
+    let issue: u32 = if symlink || (!regular && !is_directory) {
+        ISSUE_UNSUPPORTED_KIND
+    } else if !scan_complete {
+        ISSUE_INCOMPLETE_SCAN
+    } else if is_trash_op && owner_store_overlap {
+        ISSUE_OWNER_STORE
+    } else if is_trash_op && !has_existing_issue && mixed_archive {
+        ISSUE_MIXED_ARCHIVE
+    } else if has_existing_issue {
+        ISSUE_EXISTING
+    } else {
+        ISSUE_NONE
+    };
+
+    let eligible: u32 = if issue == ISSUE_NONE { 1 } else { 0 };
+    let recommended: u32 = if decision_kind == DECISION_REMOVE
+        && remove_prob_positive
+        && remove_prob_argmax
+    {
+        1
+    } else {
+        0
+    };
+    let selectable: u32 = if eligible == 1 && recommended == 1 { 1 } else { 0 };
+
+    issue + 16 * recommended + 32 * eligible + 64 * selectable
+}
+
+/// Authoritative Trash journal transition relation.
+///
+/// States: `0 = Pending`, `1 = Staged`, `2 = Restored`, `3 = AbortedUnmoved`.
+/// `Restored` and `AbortedUnmoved` are terminal states with zero outgoing transitions.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_journal_can_transition(from_state: u8, to_state: u8) -> bool
+    ensures strict_dag { result ≡ true → (from_state < to_state) × (to_state ≤ 3) }
+    ensures restored_terminal { from_state ≡ 2 → result ≡ false }
+    ensures aborted_terminal { from_state ≡ 3 → result ≡ false }
+{
+    if from_state == JOURNAL_PENDING {
+        to_state == JOURNAL_STAGED
+            || to_state == JOURNAL_RESTORED
+            || to_state == JOURNAL_ABORTED_UNMOVED
+    } else if from_state == JOURNAL_STAGED {
+        to_state == JOURNAL_RESTORED
+    } else {
+        false
+    }
+}
+
+/// Total crash-recovery & restore planner for a Trash journal entry.
+///
+/// Resolves both post-rename crashes (`Pending` or `Staged` where `source` was moved
+/// into Trash) AND pre-rename crashes (`Pending` where `source` was never moved and
+/// Trash token does not exist -> `RECOVERY_RECONCILE_UNMOVED`), while guaranteeing
+/// an existing source file is NEVER overwritten.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_plan_journal_recovery(
+    state: u8,
+    source_exists: bool,
+    source_matches_fp: bool,
+    trash_exists: bool,
+    trash_matches_fp: bool,
+    same_hardlink_inode: bool,
+) -> u8
+    ensures bounded { result ≤ 8 }
+    ensures terminal_skips { (state ≡ 2 → result ≡ 0) × (state ≡ 3 → result ≡ 0) }
+    ensures never_overwrites_existing_source { result ≡ 1 → source_exists ≡ false }
+    ensures restore_requires_verified_trash {
+        result ≡ 1 →
+            (trash_exists ≡ true)
+            × (trash_matches_fp ≡ true)
+            × (state ≤ 1)
+    }
+    ensures reconcile_only_unmoved_pending {
+        result ≡ 2 →
+            (state ≡ 0)
+            × (source_exists ≡ true)
+            × (source_matches_fp ≡ true)
+            × (trash_exists ≡ false)
+    }
+    ensures complete_restored_only_already_moved_back {
+        result ≡ 7 →
+            (state ≡ 1)
+            × (source_exists ≡ true)
+            × (source_matches_fp ≡ true)
+            × (trash_exists ≡ false)
+    }
+    ensures unlink_duplicate_only_same_hardlink {
+        result ≡ 8 →
+            (state ≤ 1)
+            × (source_exists ≡ true)
+            × (trash_exists ≡ true)
+            × (same_hardlink_inode ≡ true)
+    }
+{
+    if state == JOURNAL_RESTORED || state == JOURNAL_ABORTED_UNMOVED {
+        RECOVERY_SKIP_TERMINAL
+    } else if state > JOURNAL_ABORTED_UNMOVED {
+        RECOVERY_ERR_INVALID_STATE
+    } else if source_exists {
+        if !trash_exists && source_matches_fp {
+            if state == JOURNAL_PENDING {
+                RECOVERY_RECONCILE_UNMOVED
+            } else {
+                RECOVERY_COMPLETE_RESTORED
+            }
+        } else if trash_exists && same_hardlink_inode {
+            RECOVERY_UNLINK_DUPLICATE_TRASH
+        } else {
+            RECOVERY_ERR_SOURCE_EXISTS
+        }
+    } else if !trash_exists {
+        RECOVERY_ERR_TRASH_MISSING
+    } else if !trash_matches_fp {
+        RECOVERY_ERR_TRASH_CORRUPT
+    } else {
+        RECOVERY_RESTORE_FROM_TRASH
+    }
+}
+
+/// Pure busy-flag derivation from TUI session stage.
+/// Eliminates coupled `(stage, busy)` boolean drift.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_tui_is_busy(stage: u8) -> bool
+    ensures exact {
+        (stage ≡ 1 → result ≡ true)
+        × (stage ≡ 4 → result ≡ true)
+        × (stage ≡ 5 → result ≡ true)
+        × (stage ≡ 0 → result ≡ false)
+        × (stage ≡ 2 → result ≡ false)
+        × (stage ≡ 3 → result ≡ false)
+        × (stage ≡ 6 → result ≡ false)
+        × (stage ≡ 7 → result ≡ false)
+    }
+{
+    stage == STAGE_RUNNING || stage == STAGE_PREPARING || stage == STAGE_DELETING
+}
+
+/// Whether `action_quit` is permitted in `stage` (blocked only during atomic `Deleting`).
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_tui_can_quit(stage: u8) -> bool
+    ensures deleting_blocked { stage ≡ 5 → result ≡ false }
+    ensures non_deleting_allowed { stage ≢ 5 → result ≡ true }
+{
+    stage != STAGE_DELETING
+}
+
+/// Pure TUI session reducer with monotonic generation tokens.
+///
+/// Packed return encoding (`u64`):
+///   `(new_gen as u64) * 64 + (effect as u64) * 8 + (new_stage as u64)`
+/// where:
+///   - `result % 8` (`result & 7`) in `0..=7` is `new_stage`
+///   - `(result / 8) % 8` (`(result >> 3) & 7`) in `0..=5` is `effect`
+///   - `result / 64` (`result >> 6`) is `new_gen`
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_tui_reduce(
+    stage: u8,
+    mode_is_clean: bool,
+    active_gen: u32,
+    event: u8,
+    event_gen: u32,
+    was_cancelled: bool,
+    is_drilling: bool,
+    has_report: bool,
+    is_demo: bool,
+) -> u64
+    requires gen_headroom { active_gen < 1000000000 }
+    ensures stage_valid { result % 8 ≤ 7 }
+    ensures gen_monotonic { active_gen ≤ result / 64 }
+    ensures stale_scan_ok_ignored {
+        stage ≤ 7 → event ≡ 1 → event_gen ≢ active_gen →
+            result ≡ active_gen * 64 + stage
+    }
+    ensures stale_scan_err_ignored {
+        stage ≤ 7 → event ≡ 2 → event_gen ≢ active_gen →
+            result ≡ active_gen * 64 + stage
+    }
+    ensures stale_prepare_ignored {
+        stage ≤ 7 → event ≡ 4 → event_gen ≢ active_gen →
+            result ≡ active_gen * 64 + stage
+    }
+    ensures stale_delete_ok_ignored {
+        stage ≤ 7 → event ≡ 6 → event_gen ≢ active_gen →
+            result ≡ active_gen * 64 + stage
+    }
+    ensures stale_delete_err_ignored {
+        stage ≤ 7 → event ≡ 7 → event_gen ≢ active_gen →
+            result ≡ active_gen * 64 + stage
+    }
+    ensures deleting_blocks_escape {
+        stage ≡ 5 → event ≡ 8 → result ≡ active_gen * 64 + 5
+    }
+{
+    let cur: u8 = if stage <= STAGE_ERROR { stage } else { STAGE_MENU };
+    let busy: bool = cur == STAGE_RUNNING || cur == STAGE_PREPARING || cur == STAGE_DELETING;
+
+    let mut next_stage: u8 = cur;
+    let mut effect: u8 = EFF_NONE;
+    let mut next_gen: u32 = active_gen;
+
+    if event == EV_START_SCAN {
+        if !busy {
+            next_stage = STAGE_RUNNING;
+            effect = EFF_TRANSITION;
+            next_gen = active_gen + 1;
+        }
+    } else if event == EV_SCAN_OK {
+        if cur == STAGE_RUNNING && event_gen == active_gen {
+            if was_cancelled {
+                if is_drilling && has_report {
+                    next_stage = STAGE_STATUS;
+                    effect = EFF_PRESERVE_DRILL_PARENT;
+                } else {
+                    next_stage = STAGE_MENU;
+                    effect = EFF_CLEAR_REPORT;
+                }
+            } else {
+                next_stage = if mode_is_clean { STAGE_REVIEW } else { STAGE_STATUS };
+                effect = EFF_ACCEPT_REPORT;
+            }
+        }
+    } else if event == EV_SCAN_ERR {
+        if cur == STAGE_RUNNING && event_gen == active_gen {
+            if is_drilling && has_report {
+                next_stage = STAGE_STATUS;
+                effect = EFF_PRESERVE_DRILL_PARENT;
+            } else {
+                next_stage = STAGE_ERROR;
+                effect = EFF_CLEAR_REPORT;
+            }
+        }
+    } else if event == EV_START_PREPARE {
+        if cur == STAGE_REVIEW || cur == STAGE_STATUS {
+            next_stage = STAGE_PREPARING;
+            effect = EFF_TRANSITION;
+            next_gen = active_gen + 1;
+        }
+    } else if event == EV_PREPARE_DONE {
+        if cur == STAGE_PREPARING && event_gen == active_gen {
+            next_stage = if mode_is_clean { STAGE_REVIEW } else { STAGE_STATUS };
+            effect = EFF_TRANSITION;
+        }
+    } else if event == EV_START_DELETE {
+        if cur == STAGE_REVIEW || cur == STAGE_STATUS {
+            if is_demo {
+                next_stage = STAGE_DONE;
+                effect = EFF_TRANSITION;
+            } else {
+                next_stage = STAGE_DELETING;
+                effect = EFF_TRANSITION;
+                next_gen = active_gen + 1;
+            }
+        }
+    } else if event == EV_DELETE_OK {
+        if cur == STAGE_DELETING && event_gen == active_gen {
+            next_stage = STAGE_DONE;
+            effect = EFF_CLEAR_REPORT;
+        }
+    } else if event == EV_DELETE_ERR {
+        if cur == STAGE_DELETING && event_gen == active_gen {
+            next_stage = STAGE_ERROR;
+            effect = EFF_CLEAR_REPORT;
+        }
+    } else if event == EV_ESCAPE_BACK {
+        if cur == STAGE_DELETING {
+            next_stage = STAGE_DELETING;
+            effect = EFF_NONE;
+        } else if cur == STAGE_RUNNING || cur == STAGE_PREPARING {
+            next_stage = cur;
+            effect = EFF_SIGNAL_CANCEL;
+        } else {
+            next_stage = STAGE_MENU;
+            effect = EFF_CLEAR_REPORT;
+        }
+    } else if event == EV_SUDO_CANCELLED {
+        if !busy {
+            next_stage = STAGE_DONE;
+            effect = EFF_TRANSITION;
+        }
+    }
+
+    (next_gen as u64) * 64 + (effect as u64) * 8 + (next_stage as u64)
+}
+
+/// Whether a treemap rectangle `(width, height)` splits horizontally (`x` axis)
+/// rather than vertically (`y` axis), accounting for ~1:2 terminal cell aspect ratio.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_treemap_split_horizontal(width: u64, height: u64) -> bool
+    requires { height ≤ 1000000 }
+    ensures unit_height { height ≡ 1 → result ≡ true }
+    ensures unit_width_tall { width ≡ 1 → 1 < height → result ≡ false }
+{
+    (width >= height * 2 && width > 1) || height == 1
+}
+
+/// Round-half-to-even treemap cut clamped strictly inside `1..=span-1`.
+/// Guarantees both children have positive area (`cut >= 1` and `span - cut >= 1`),
+/// conserving area (`cut + (span - cut) == span`) and guaranteeing recursion termination.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_treemap_split_cut(span: u64, first_bytes: u64, total_bytes: u64) -> u64
+    requires valid_span { 2 ≤ span × span ≤ 1000000 }
+    requires valid_bytes { first_bytes ≤ total_bytes × 0 < total_bytes × total_bytes ≤ 1152921504606846976 }
+    ensures strictly_interior { 1 ≤ result × result < span }
+{
+    let prod: u128 = (span as u128) * (first_bytes as u128);
+    let tot: u128 = total_bytes as u128;
+    let q: u64 = (prod / tot) as u64;
+    let rem: u128 = prod % tot;
+    let rem2: u128 = rem * 2;
+    let rounded: u64 = if rem2 > tot {
+        q + 1
+    } else if rem2 < tot {
+        q
+    } else if q % 2 == 1 {
+        q + 1
+    } else {
+        q
+    };
+    if rounded < 1 {
+        1
+    } else if rounded >= span {
+        span - 1
+    } else {
+        rounded
+    }
+}
+
+/// Compute filled block count for a terminal usage bar (`0..=width`) from basis points
+/// (`percent_bps` = `round(percent * 100)`, clamped to `0..=10000`), using round-half-to-even.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_usage_bar_filled(percent_bps: u64, width: u64) -> u64
+    requires { width ≤ 10000 }
+    ensures bounded { result ≤ width }
+    ensures zero_pct { percent_bps ≡ 0 → result ≡ 0 }
+    ensures full_pct { 10000 ≤ percent_bps → result ≡ width }
+{
+    let clamped: u64 = if percent_bps > 10000 { 10000 } else { percent_bps };
+    let prod: u64 = clamped * width;
+    let q: u64 = prod / 10000;
+    let rem: u64 = prod % 10000;
+    let rounded: u64 = if rem > 5000 {
+        q + 1
+    } else if rem < 5000 {
+        q
+    } else if q % 2 == 1 {
+        q + 1
+    } else {
+        q
+    };
+    if rounded > width { width } else { rounded }
+}
+
+/// Compute `CategoryReport.residual_bytes` (`used - system - named_sum`) and
+/// `CategoryReport.discrepancy_bytes` (`other - residual`) with exact overflow bounds,
+/// proving the conservation identity `discrepancy + residual == other_bytes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn jev_category_discrepancy(
+    used_bytes: i64,
+    system_bytes: i64,
+    named_sum: i64,
+    other_bytes: i64,
+    out_residual: &mut i64,
+) -> i64
+    requires {
+        pos 0 ≤ℤ used_bytes
+        × used_bytes ≤ℤ pos 1152921504606846976
+        × pos 0 ≤ℤ system_bytes
+        × system_bytes ≤ℤ pos 1152921504606846976
+        × pos 0 ≤ℤ named_sum
+        × named_sum ≤ℤ pos 1152921504606846976
+        × pos 0 ≤ℤ other_bytes
+        × other_bytes ≤ℤ pos 1152921504606846976
+    }
+    ensures residual_def { out_residual.new ≡ used_bytes -ℤ system_bytes -ℤ named_sum }
+    ensures conservation { result +ℤ out_residual.new ≡ other_bytes }
+{
+    let residual: i64 = used_bytes - system_bytes - named_sum;
+    *out_residual = residual;
+    other_bytes - residual
+}
+
+/// Required verdict entry point for `rattle verdict --dylib` (proves crate self-consistency;
+/// `MH_DYLIB` emits no `LC_MAIN`).
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    let v = jev_rattle_abi_version();
+    if v == 1 { 0 } else { 1 }
+}

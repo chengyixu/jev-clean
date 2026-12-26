@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import warnings
 from pathlib import Path
+from typing import cast
 
 from rich.text import Text
 from textual import on, work
@@ -29,6 +30,19 @@ from jev_clean.domain.models import (
     ordered_candidates,
 )
 from jev_clean.domain.storage_map import MapEntry, recommended_ids, storage_map, toggle_selection
+from jev_clean.domain.tui_state import (
+    ModeName,
+    StageName,
+    TuiEffect,
+    TuiEvent,
+    TuiSessionState,
+    begin_drill_in,
+    choose_mode,
+    force_stage,
+    reduce_tui_session,
+    set_session_expanding,
+    set_session_mode,
+)
 from jev_clean.infrastructure import native
 from jev_clean.infrastructure.trash import TrashStore
 from jev_clean.infrastructure.update import check_update
@@ -69,7 +83,7 @@ class JevCleanApp(App):
     #title { height: 2; text-style: bold; }
     #menu { height: 2; border: none; padding: 0; background: #171717; }
     #menu > .option-list--option-highlighted { background: #303030; color: #ffffff; }
-    #summary { height: auto; max-height: 3; margin-bottom: 1; }
+    #summary { height: auto; margin-bottom: 1; }
     #trace { height: 1fr; border: none; background: #171717; }
     #results { height: 1fr; border: none; background: #171717; }
     DataTable > .datatable--cursor { background: #383838; color: #ffffff; text-style: bold; }
@@ -112,17 +126,69 @@ class JevCleanApp(App):
         self.home = home or Path.home()
         self.demo = demo
         self.initial = initial
-        self.mode = "welcome"
-        self.stage = "menu"
+        self._session = TuiSessionState()
+        self._gen_cancels: dict[int, threading.Event] = {0: threading.Event()}
+        self._update_busy = False
         self.report: AuditReport | None = None
         self.map_root: MapEntry | None = None  # built once per report; filters and selection only redraw
         self.selected: set[str] = set()
         self.candidate_by_id: dict[str, Candidate] = {}
-        self.expanding: str | None = None
-        self.busy = False
-        self.cancel_event = threading.Event()
         self.scope: list[Path] | None = None
         self.deep = False
+
+    @property
+    def stage(self) -> StageName:
+        return self._session.stage_name
+
+    @property
+    def mode(self) -> ModeName:
+        return self._session.mode
+
+    @mode.setter
+    def mode(self, value: str) -> None:
+        if value not in ("welcome", "clean", "status"):
+            raise ValueError(f"Unknown TUI mode: {value!r}")
+        self._session = set_session_mode(self._session, cast(ModeName, value))
+
+    @property
+    def expanding(self) -> str | None:
+        return self._session.expanding
+
+    @expanding.setter
+    def expanding(self, value: str | None) -> None:
+        self._session = set_session_expanding(self._session, value)
+
+    @property
+    def busy(self) -> bool:
+        return self._session.busy
+
+    @busy.setter
+    def busy(self, value: bool) -> None:
+        if value and not self._session.busy:
+            self._session = force_stage(self._session, "running")
+        elif not value and self._session.busy:
+            quiescent: StageName = (
+                "review" if self.mode == "clean" else "status" if self.mode == "status" else "menu"
+            )
+            self._session = force_stage(self._session, quiescent)
+
+    @property
+    def request_gen(self) -> int:
+        return self._session.request_gen
+
+    @property
+    def cancel_event(self) -> threading.Event:
+        return self._gen_cancels.setdefault(self._session.request_gen, threading.Event())
+
+    def _new_gen_cancel(self, gen: int) -> threading.Event:
+        # Keep only the active generation's event plus any in-flight event references held by workers.
+        ev = threading.Event()
+        self._gen_cancels = {gen: ev}
+        return ev
+
+    def on_unmount(self) -> None:
+        for ev in self._gen_cancels.values():
+            ev.set()
 
     def compose(self) -> ComposeResult:
         yield Static("jev-clean", id="title", markup=False)
@@ -135,18 +201,25 @@ class JevCleanApp(App):
         yield Static("↑↓ Enter · q quit", id="hint", markup=False)
 
     def on_mount(self) -> None:
-        self.show_stage("menu")
+        self._apply_stage_widgets("menu")
         if self.initial:
             self.choose(self.initial)
 
-    def show_stage(self, stage: str) -> None:
-        self.stage = stage
+    def show_stage(self, stage: StageName) -> None:
+        self._session = force_stage(self._session, stage)
+        self._apply_stage_widgets(self._session.stage_name)
+
+    def _apply_stage_widgets(self, stage: StageName) -> None:
+        if not self.is_running and not self.query("#menu"):
+            return
         self.query_one("#menu").display = stage == "menu"
         self.query_one("#trace").display = stage in ("running", "preparing", "deleting", "error")
         self.query_one("#results").display = stage == "review"
         self.query_one(StorageMap).display = stage == "status"
         self.query_one("#search").display = False
-        self.query_one("#summary").display = stage not in ("menu", "running", "preparing", "deleting")
+        summary_widget = self.query_one("#summary")
+        summary_widget.display = stage not in ("menu", "running", "preparing", "deleting")
+        summary_widget.styles.max_height = None if stage in ("done", "error") else 3
         self.query_one("#title", Static).update(
             "jev-clean" if stage == "menu" else self.mode.title() + (" (demo)" if self.demo else "")
         )
@@ -170,29 +243,44 @@ class JevCleanApp(App):
         else:
             self.query_one("#trace", RichLog).focus()
 
+    def _clear_report_state(self) -> None:
+        self.report = None
+        self.map_root = None
+        self.selected.clear()
+        self.candidate_by_id.clear()
+        self.scope = None
+
     @on(OptionList.OptionSelected, "#menu")
     def menu_selected(self, event: OptionList.OptionSelected) -> None:
         self.choose("clean" if event.option_index == 0 else "status")
 
     def choose(self, mode: str) -> None:
-        if self.busy:
+        if mode not in ("clean", "status") or self.busy:
             return
-        self.mode = mode
-        self.scope = None
-        self.expanding = None
-        self.report = None
-        self.selected.clear()
-        self.candidate_by_id.clear()
-        self.query_one("#search", Input).value = ""
         if mode == "clean" and not self.demo:
             self.push_screen(DepthScreen(), self.depth_selected)
-        else:
-            self.start_scan(False)
+            return
+        chosen = choose_mode(self._session, cast((ModeName), mode))  # type: ignore[arg-type]
+        if chosen is None:
+            return
+        self._session = chosen
+        self._clear_report_state()
+        self.query_one("#search", Input).value = ""
+        self.start_scan(False)
 
     def depth_selected(self, deep: bool | None) -> None:
         if deep is None:
-            self.show_stage("menu")
+            if self.report is None:
+                self.show_stage("menu")
+            else:
+                self._apply_stage_widgets(self.stage)
             return
+        chosen = choose_mode(self._session, "clean")
+        if chosen is None:
+            return
+        self._session = chosen
+        self._clear_report_state()
+        self.query_one("#search", Input).value = ""
         if deep:
             try:
                 with self.suspend():
@@ -200,79 +288,140 @@ class JevCleanApp(App):
             except (Exception, KeyboardInterrupt):
                 authorized = False
             if not authorized:
-                self.query_one("#summary", Static).update("Sudo cancelled.")
-                self.show_stage("done")
+                next_state, eff = reduce_tui_session(self._session, TuiEvent.SUDO_CANCELLED)
+                if eff != TuiEffect.NONE:
+                    self._session = next_state
+                    self.query_one("#summary", Static).update("Sudo cancelled.")
+                    self._apply_stage_widgets(self.stage)
                 return
         self.start_scan(deep)
 
     def start_scan(self, deep: bool) -> None:
+        next_state, eff = reduce_tui_session(self._session, TuiEvent.START_SCAN)
+        if eff == TuiEffect.NONE:
+            return
         self.deep = deep
-        self.busy = True
-        self.cancel_event = threading.Event()
+        self._session = next_state
+        gen = self._session.request_gen
+        cancel_ev = self._new_gen_cancel(gen)
         self.query_one("#trace", RichLog).clear()
-        self.show_stage("running")
-        self.scan_worker(deep)
+        self._apply_stage_widgets(self.stage)
+        self.scan_worker(deep, gen, cancel_ev, self.mode, self.scope)
 
     @work(thread=True)
-    def scan_worker(self, deep: bool) -> None:
+    def scan_worker(
+        self,
+        deep: bool,
+        gen: int,
+        cancel_ev: threading.Event,
+        mode: str,
+        scope: list[Path] | None,
+    ) -> None:
         try:
-            # Preserve upstream diagnostics in exports without splashing them over the terminal.
             with warnings.catch_warnings(record=True) as captured:
                 report = audit(
                     self.home,
-                    self.mode,
+                    mode,
                     deep=deep,
                     demo=self.demo,
-                    roots=self.scope,
-                    progress=lambda line: self.call_from_thread(self.trace, line),
-                    cancelled=self.cancel_event.is_set,
+                    roots=scope,
+                    progress=lambda line: self._thread_trace(line, gen),
+                    cancelled=cancel_ev.is_set,
                 )
             if captured:
                 report.diagnostics["model_warnings"] = [str(w.message) for w in captured]
-            self.call_from_thread(self.accept_report, report)
+            if self.is_running:
+                self.call_from_thread(self._on_scan_ok, report, gen, cancel_ev.is_set())
         except Exception as error:
-            self.call_from_thread(self.scan_failed, str(error))
+            if self.is_running:
+                self.call_from_thread(self._on_scan_failed, str(error), gen)
+
+    def _thread_trace(self, line: str, gen: int) -> None:
+        if self.is_running:
+            self.call_from_thread(self._trace_if_current, line, gen)
+
+    def _trace_if_current(self, line: str, gen: int) -> None:
+        if self.is_running and gen == self._session.request_gen:
+            self.trace(line)
 
     def trace(self, line: str) -> None:
-        self.query_one("#trace", RichLog).write(Text(line))
+        if self.is_running or self.query("#trace"):
+            self.query_one("#trace", RichLog).write(Text(line))
 
-    def drill_in_stopped(self, message: str) -> None:
-        """A drill-in adds detail to the map; when it stops, the map the person had stays."""
-        self.busy = False
-        self.expanding = None
-        self.scope = None
-        self.show_stage("status")
-        self.query_one("#summary", Static).update(message)
-
-    def scan_failed(self, message: str) -> None:
-        if self.expanding and self.report:
-            self.drill_in_stopped("Drill-in failed: " + message)
+    def _on_scan_failed(self, message: str, gen: int) -> None:
+        if not self.is_running:
             return
-        self.busy = False
-        self.report = None
-        self.selected.clear()
-        self.candidate_by_id.clear()
+        next_state, eff = reduce_tui_session(
+            self._session,
+            TuiEvent.SCAN_ERR,
+            event_gen=gen,
+            has_report=self.report is not None,
+        )
+        if eff == TuiEffect.NONE:
+            return
+        self._session = next_state
+        if eff == TuiEffect.PRESERVE_DRILL_PARENT:
+            self.scope = None
+            self._apply_stage_widgets(self.stage)
+            self.query_one("#summary", Static).update("Drill-in failed: " + message)
+            return
+        self._clear_report_state()
         self.query_one("#summary", Static).update("Stopped: " + message)
         self.trace(message)
-        self.show_stage("error")
+        self._apply_stage_widgets(self.stage)
+
+    def scan_failed(self, message: str) -> None:
+        """Direct helper used by callers/tests without an explicit generation."""
+        if not self._session.busy:
+            self._clear_report_state()
+            self.query_one("#summary", Static).update("Stopped: " + message)
+            self.trace(message)
+            self.show_stage("error")
+            return
+        self._on_scan_failed(message, self._session.request_gen)
+
+    def _on_scan_ok(self, report: AuditReport, gen: int, was_cancelled: bool) -> None:
+        if not self.is_running:
+            return
+        expanded = self._session.expanding
+        next_state, eff = reduce_tui_session(
+            self._session,
+            TuiEvent.SCAN_OK,
+            event_gen=gen,
+            was_cancelled=was_cancelled,
+            has_report=self.report is not None,
+        )
+        if eff == TuiEffect.NONE:
+            return
+        self._session = next_state
+        if eff == TuiEffect.PRESERVE_DRILL_PARENT:
+            self.scope = None
+            self._apply_stage_widgets(self.stage)
+            self.query_one("#summary", Static).update("Drill-in cancelled")
+            return
+        if eff == TuiEffect.CLEAR_REPORT:
+            self._clear_report_state()
+            self._apply_stage_widgets(self.stage)
+            return
+        self._install_report(report, expanded=expanded)
 
     def accept_report(self, report: AuditReport) -> None:
-        if self.cancel_event.is_set() and self.expanding and self.report:
-            self.drill_in_stopped("Drill-in cancelled")
+        """Accept a report directly (supports unit-test injection as well as active scans)."""
+        if self._session.stage_name == "running":
+            self._on_scan_ok(report, self._session.request_gen, self.cancel_event.is_set())
             return
-        self.busy = False
-        if self.cancel_event.is_set():
-            self.report = None
-            self.selected.clear()
-            self.show_stage("menu")
-            return
-        expanded = self.expanding
+        expanded = self._session.expanding
+        target_stage: StageName = "review" if self.mode == "clean" else "status"
+        self._session = force_stage(self._session, target_stage)
+        self._install_report(report, expanded=expanded)
+
+    def _install_report(self, report: AuditReport, *, expanded: str | None) -> None:
         if expanded and self.report:
             report = merge_status(self.report, report, expanded)
-            self.expanding = None
         else:
             self.query_one(StorageMap).stack = []
             self.query_one(StorageMap).current = self.query_one(StorageMap).root
+        self.scope = None
         self.report = report
         self.map_root = storage_map(report) if report.mode == "status" else None
         self.candidate_by_id = {c.id: c for c in report.scan.candidates}
@@ -283,7 +432,7 @@ class JevCleanApp(App):
         if expanded:
             view = self.query_one(StorageMap)
             view.open_path(expanded)
-        self.show_stage("review" if self.mode == "clean" else "status")
+        self._apply_stage_widgets("review" if self.mode == "clean" else "status")
 
     def render_report(self) -> None:
         if not self.report:
@@ -312,7 +461,9 @@ class JevCleanApp(App):
                     human_bytes(c.allocated_bytes),
                     key=c.id,
                 )
-            size = sum(self.candidate_by_id[i].allocated_bytes for i in self.selected)
+            size = sum(
+                self.candidate_by_id[i].allocated_bytes for i in self.selected if i in self.candidate_by_id
+            )
             if approved:
                 proposed_bytes = sum(c.allocated_bytes for c in approved)
                 summary = f"{len(self.selected)}/{len(approved)} selected · {human_bytes(size)} · {human_bytes(proposed_bytes)} proposed"
@@ -367,7 +518,10 @@ class JevCleanApp(App):
             self.selected = toggle_selection(self.selected, item, list(self.candidate_by_id.values()))
             self.render_report()
         elif entry.is_dir and not self.demo:
-            self.expanding = entry.path
+            drilling = begin_drill_in(self._session, entry.path)
+            if drilling is None:
+                return
+            self._session = drilling
             self.scope = [Path(entry.path)]
             self.start_scan(False)
         else:
@@ -378,7 +532,6 @@ class JevCleanApp(App):
             self.push_screen(InfoScreen(text))
 
     def on_resize(self) -> None:
-        # The treemap re-lays itself out on resize; only the Clean table sizes its column.
         if self.report and self.stage == "review":
             self.render_report()
 
@@ -389,6 +542,13 @@ class JevCleanApp(App):
     @on(Input.Changed, "#search")
     def filter_changed(self) -> None:
         self.render_report()
+
+    @on(Input.Submitted, "#search")
+    def search_submitted(self) -> None:
+        if self.stage == "status":
+            self.query_one("#map-list", OptionList).focus()
+        elif self.stage == "review":
+            self.query_one("#results", DataTable).focus()
 
     def action_toggle_item(self) -> None:
         if self.busy:
@@ -434,7 +594,7 @@ class JevCleanApp(App):
         if self.busy:
             return
         if self.stage == "review" and self.selected:
-            items = [self.candidate_by_id[i] for i in self.selected]
+            items = [self.candidate_by_id[i] for i in self.selected if i in self.candidate_by_id]
             if not self.demo and any(i.unit == "directory" for i in items):
                 self.start_preparing(items)
             else:
@@ -447,43 +607,92 @@ class JevCleanApp(App):
     def action_delete_selection(self) -> None:
         if self.stage != "status" or self.busy or not self.selected:
             return
-        items = [self.candidate_by_id[i] for i in self.selected]
+        items = [self.candidate_by_id[i] for i in self.selected if i in self.candidate_by_id]
         if not self.demo and any(i.unit == "directory" for i in items):
             self.start_preparing(items)
         else:
             self.present_confirmation(items)
 
-    def begin_preparing(self) -> None:
-        self.busy = True
-        self.cancel_event = threading.Event()
+    def _begin_preparing_generation(self) -> tuple[int, threading.Event] | None:
+        next_state, eff = reduce_tui_session(self._session, TuiEvent.START_PREPARE)
+        if eff == TuiEffect.NONE:
+            return None
+        self._session = next_state
+        gen = self._session.request_gen
+        cancel_ev = self._new_gen_cancel(gen)
         self.query_one("#trace", RichLog).clear()
-        self.show_stage("preparing")
+        self._apply_stage_widgets(self.stage)
+        return gen, cancel_ev
 
     def preparation_stopped(self, message: str) -> None:
         """Preparing or exporting reads the selection again; stopping it keeps the report and selection."""
-        self.busy = False
-        self.show_stage("review" if self.mode == "clean" else "status")
+        if self.stage == "preparing":
+            next_state, eff = reduce_tui_session(
+                self._session, TuiEvent.PREPARE_DONE, event_gen=self._session.request_gen
+            )
+            if eff != TuiEffect.NONE:
+                self._session = next_state
+        self._apply_stage_widgets("review" if self.mode == "clean" else "status")
         self.query_one("#summary", Static).update(message)
 
     def start_preparing(self, items: list[Candidate]) -> None:
-        self.begin_preparing()
-        self.prepare_worker(items)
+        started = self._begin_preparing_generation()
+        if started is None:
+            return
+        gen, cancel_ev = started
+        self.prepare_worker(items, gen, cancel_ev)
 
     @work(thread=True)
-    def prepare_worker(self, items: list[Candidate]) -> None:
+    def prepare_worker(self, items: list[Candidate], gen: int, cancel_ev: threading.Event) -> None:
         try:
-            sealed = prepare_selection(items, home=self.home, cancelled=self.cancel_event.is_set)
-            self.call_from_thread(self.present_confirmation, sealed)
+            sealed = prepare_selection(items, home=self.home, cancelled=cancel_ev.is_set)
+            if self.is_running:
+                self.call_from_thread(self._on_prepare_done, sealed, None, gen, cancel_ev.is_set())
         except Cancelled:
-            self.call_from_thread(self.preparation_stopped, "Preparation cancelled")
+            if self.is_running:
+                self.call_from_thread(self._on_prepare_done, None, "Preparation cancelled", gen, True)
         except Exception as error:
-            self.call_from_thread(self.preparation_stopped, f"Could not prepare the selection: {error}")
+            if self.is_running:
+                self.call_from_thread(
+                    self._on_prepare_done,
+                    None,
+                    f"Could not prepare the selection: {error}",
+                    gen,
+                    cancel_ev.is_set(),
+                )
+
+    def _on_prepare_done(
+        self,
+        items: list[Candidate] | None,
+        stop_message: str | None,
+        gen: int,
+        was_cancelled: bool,
+    ) -> None:
+        if not self.is_running:
+            return
+        next_state, eff = reduce_tui_session(
+            self._session,
+            TuiEvent.PREPARE_DONE,
+            event_gen=gen,
+            was_cancelled=was_cancelled,
+            has_report=self.report is not None,
+        )
+        if eff == TuiEffect.NONE:
+            return
+        self._session = next_state
+        if was_cancelled or items is None:
+            self._apply_stage_widgets(self.stage)
+            self.query_one("#summary", Static).update(stop_message or "Preparation cancelled")
+            return
+        self._present_ready_confirmation(items)
 
     def present_confirmation(self, items: list[Candidate]) -> None:
-        self.busy = False
-        if self.cancel_event.is_set():
-            self.preparation_stopped("Preparation cancelled")
+        if self.stage == "preparing":
+            self._on_prepare_done(items, None, self._session.request_gen, self.cancel_event.is_set())
             return
+        self._present_ready_confirmation(items)
+
+    def _present_ready_confirmation(self, items: list[Candidate]) -> None:
         for item in items:
             self.candidate_by_id[item.id] = item
         if self.report and not self.demo:
@@ -493,64 +702,97 @@ class JevCleanApp(App):
         for item in left_out:
             self.trace(f"Left out: {item.path}: {item.execution_issue or item.reason}")
         if not ready:
-            self.preparation_stopped(
+            self._apply_stage_widgets("review" if self.mode == "clean" else "status")
+            self.query_one("#summary", Static).update(
                 f"Nothing left to clean: all {len(left_out)} selected items changed since the scan. Rescan."
             )
             return
-        self.show_stage("review" if self.mode == "clean" else "status")
+        self._apply_stage_widgets("review" if self.mode == "clean" else "status")
         self.push_screen(
             ConfirmScreen(ready, left_out=len(left_out)),
             lambda yes: self.move_selected(ready) if yes else None,
         )
 
     def move_selected(self, items: list[Candidate]) -> None:
+        next_state, eff = reduce_tui_session(self._session, TuiEvent.START_DELETE, is_demo=self.demo)
+        if eff == TuiEffect.NONE:
+            return
+        self._session = next_state
         if self.demo:
             self.query_one("#summary", Static).update("Demo. No files deleted.")
-            self.show_stage("done")
+            self._apply_stage_widgets(self.stage)
             return
-        self.busy = True
-        self.show_stage("deleting")
-        self.move_worker(items)
+        gen = self._session.request_gen
+        self._new_gen_cancel(gen)
+        self._apply_stage_widgets(self.stage)
+        self.move_worker(items, gen)
 
     @work(thread=True)
-    def move_worker(self, items: list[Candidate]) -> None:
+    def move_worker(self, items: list[Candidate], gen: int) -> None:
         try:
             result = execute_selection(items, home=self.home)
             text = cleanup_summary(result)
             for line in text.splitlines()[1:]:
-                self.call_from_thread(self.trace, line)
-            self.call_from_thread(self.finish_move, text)
+                self._thread_trace(line, gen)
+            if self.is_running:
+                self.call_from_thread(self._on_move_done, text, None, gen)
         except Exception as error:
-            self.call_from_thread(self.scan_failed, str(error))
+            if self.is_running:
+                self.call_from_thread(self._on_move_done, None, str(error), gen)
+
+    def _on_move_done(self, text: str | None, error_msg: str | None, gen: int) -> None:
+        if not self.is_running:
+            return
+        ev = TuiEvent.DELETE_ERR if error_msg is not None else TuiEvent.DELETE_OK
+        next_state, eff = reduce_tui_session(self._session, ev, event_gen=gen)
+        if eff == TuiEffect.NONE:
+            return
+        self._session = next_state
+        self._clear_report_state()
+        if error_msg is not None:
+            self.query_one("#summary", Static).update("Stopped: " + error_msg)
+            self.trace(error_msg)
+        else:
+            self.query_one("#summary", Static).update(text or "")
+        self._apply_stage_widgets(self.stage)
 
     def finish_move(self, text: str) -> None:
-        self.busy = False
-        self.selected.clear()
-        self.report = None
-        self.candidate_by_id.clear()
+        if self.stage == "deleting":
+            self._on_move_done(text, None, self._session.request_gen)
+            return
+        self._clear_report_state()
         self.query_one("#summary", Static).update(text)
         self.show_stage("done")
 
     def action_cancel(self) -> None:
         if len(self.screen_stack) > 1:
             return
-        if self.busy:
-            if self.stage != "deleting":
-                self.cancel_event.set()
-                self.query_one("#hint", Static).update("Cancelling…")
+        if not self.busy:
+            search = self.query_one("#search", Input)
+            if search.display:
+                search.display = False
+                (
+                    self.query_one("#map-list", OptionList).focus()
+                    if self.stage == "status"
+                    else self.query_one("#results", DataTable).focus()
+                )
+                return
+            if self.stage == "status" and self.query_one(StorageMap).back():
+                self.query_one("#search", Input).value = ""
+                return
+        next_state, eff = reduce_tui_session(
+            self._session, TuiEvent.ESCAPE_BACK, has_report=self.report is not None
+        )
+        if eff == TuiEffect.NONE:
             return
-        search = self.query_one("#search", Input)
-        if search.display:
-            search.display = False
-            self.query_one("#map-list", OptionList).focus() if self.stage == "status" else self.query_one(
-                "#results", DataTable
-            ).focus()
-        elif self.stage == "status" and self.query_one(StorageMap).back():
-            self.query_one("#search", Input).value = ""
-        else:
-            self.report = None
-            self.selected.clear()
-            self.show_stage("menu")
+        self._session = next_state
+        if eff == TuiEffect.SIGNAL_CANCEL:
+            self.cancel_event.set()
+            self.query_one("#hint", Static).update("Cancelling…")
+            return
+        if eff == TuiEffect.CLEAR_REPORT:
+            self._clear_report_state()
+        self._apply_stage_widgets(self.stage)
 
     def action_search(self) -> None:
         if self.stage in ("review", "status"):
@@ -622,26 +864,48 @@ class JevCleanApp(App):
         self.choose("status")
 
     async def action_quit(self) -> None:
-        if self.stage == "deleting":
+        if not self._session.can_quit:
             return
-        self.cancel_event.set()
+        for ev in self._gen_cancels.values():
+            ev.set()
         self.exit()
 
     def action_export(self) -> None:
         if self.report and not self.busy and self.stage in ("review", "status"):
-            self.begin_preparing()
-            self.export_worker(self.report)
+            started = self._begin_preparing_generation()
+            if started is None:
+                return
+            gen, cancel_ev = started
+            self.export_worker(self.report, gen, cancel_ev)
 
     @work(thread=True)
-    def export_worker(self, report: AuditReport) -> None:
+    def export_worker(self, report: AuditReport, gen: int, cancel_ev: threading.Event) -> None:
         path = self.home / ".local/state/jev-clean/latest-plan.json"
         try:
-            save_plan(path, report, cancelled=self.cancel_event.is_set)
-            self.call_from_thread(self.preparation_stopped, f"Saved {path}")
+            save_plan(path, report, cancelled=cancel_ev.is_set)
+            msg = "Export cancelled" if cancel_ev.is_set() else f"Saved {path}"
         except Cancelled:
-            self.call_from_thread(self.preparation_stopped, "Export cancelled")
+            msg = "Export cancelled"
         except Exception as error:
-            self.call_from_thread(self.preparation_stopped, f"Export failed: {error}")
+            msg = f"Export failed: {error}"
+        if self.is_running:
+            self.call_from_thread(self._on_export_done, msg, gen, cancel_ev.is_set())
+
+    def _on_export_done(self, message: str, gen: int, was_cancelled: bool) -> None:
+        if not self.is_running:
+            return
+        next_state, eff = reduce_tui_session(
+            self._session,
+            TuiEvent.PREPARE_DONE,
+            event_gen=gen,
+            was_cancelled=was_cancelled,
+            has_report=self.report is not None,
+        )
+        if eff == TuiEffect.NONE:
+            return
+        self._session = next_state
+        self._apply_stage_widgets(self.stage)
+        self.query_one("#summary", Static).update(message)
 
     def action_history(self) -> None:
         try:
@@ -653,11 +917,23 @@ class JevCleanApp(App):
         except Exception as error:
             self.notify(str(error), severity="error")
 
-    @work(thread=True)
     def action_update(self) -> None:
+        if self._update_busy or self.stage == "deleting":
+            return
+        self._update_busy = True
+        self._update_worker(self._session.request_gen)
+
+    @work(thread=True)
+    def _update_worker(self, gen: int) -> None:
         try:
             result = check_update()
             text = f"{result['installed']} → {result['latest']}\n\njev-clean update --apply"
         except Exception as error:
             text = f"Update unavailable: {error}"
-        self.call_from_thread(self.push_screen, InfoScreen(text))
+        if self.is_running:
+            self.call_from_thread(self._present_update, text, gen)
+
+    def _present_update(self, text: str, gen: int) -> None:
+        self._update_busy = False
+        if self.is_running and gen == self._session.request_gen and not self.busy:
+            self.push_screen(InfoScreen(text))

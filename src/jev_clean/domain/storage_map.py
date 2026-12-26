@@ -251,12 +251,14 @@ def layout_tiles(entries: list[MapEntry], width: int, height: int) -> list[Tile]
             cumulative += e.allocated_bytes or 0
             splits.append((abs(total / 2 - cumulative), i, cumulative))
         _, index, first = min(splits)
-        if (w >= h * 2 and w > 1) or h == 1:
-            cut = max(1, min(w - 1, round(w * first / total)))
+        from jev_clean.domain import engine
+
+        if engine.treemap_split_horizontal(w, h):
+            cut = engine.treemap_split_cut(w, first, total)
             divide(group[:index], x, y, cut, h)
             divide(group[index:], x + cut, y, w - cut, h)
         else:
-            cut = max(1, min(h - 1, round(h * first / total)))
+            cut = engine.treemap_split_cut(h, first, total)
             divide(group[:index], x, y, w, cut)
             divide(group[index:], x, y + cut, w, h - cut)
 

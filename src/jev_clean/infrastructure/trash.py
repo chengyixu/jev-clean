@@ -15,6 +15,14 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from jev_clean.domain.journal_state import (
+    JournalState,
+    RecoveryAction,
+    new_pending_entry,
+    parse_journal_state,
+    plan_entry_recovery,
+    transition_entry,
+)
 from jev_clean.domain.models import Candidate, Fingerprint, MoveResult
 from jev_clean.domain.policy import ALREADY_GONE, apply_policy
 from jev_clean.infrastructure.operator import hand_back, operator_uid
@@ -67,6 +75,19 @@ def read_private(path: Path) -> dict:
             return json.load(source)
 
 
+def _matches_recorded_identity(st: os.stat_result, recorded: Fingerprint) -> bool:
+    now = fingerprint(st)
+    # Rename changes ctime; compare stable inode/device/size/mtime/uid/nlink fields.
+    return (now.device, now.inode, now.size, now.mtime_ns, now.uid, now.nlink) == (
+        recorded.device,
+        recorded.inode,
+        recorded.size,
+        recorded.mtime_ns,
+        recorded.uid,
+        recorded.nlink,
+    )
+
+
 class TrashStore:
     def __init__(self, home: Path):
         self.home = Path(os.path.abspath(home))
@@ -95,6 +116,7 @@ class TrashStore:
             seen: set[str] = set()
             with directory_fd(batch) as target:
                 for item in selected:
+                    pending_entry: dict | None = None
                     try:
                         source = Path(item.path)
                         if not apply_policy(item, item.decision).selectable:
@@ -133,19 +155,23 @@ class TrashStore:
                             )
                             if active != item.open_file:
                                 raise ValueError("Activity evidence changed since model review; reassess")
+                            # Verify again immediately before journaling; parent directory held open.
+                            if (
+                                fingerprint(os.stat(source.name, dir_fd=parent, follow_symlinks=False))
+                                != item.fingerprint
+                            ):
+                                raise ValueError("File changed at execution")
                             token = uuid.uuid4().hex
-                            entry = {
-                                "source": str(source),
-                                "file": token,
-                                "state": "pending",
-                                "fingerprint": asdict(item.fingerprint),
-                                "bytes": item.allocated_bytes,
-                                "unit": item.unit,
-                                "manifest_digest": item.manifest_digest,
-                            }
-                            journal["entries"].append(entry)
+                            pending_entry = new_pending_entry(
+                                source=str(source),
+                                token=token,
+                                fingerprint_dict=asdict(item.fingerprint),
+                                allocated_bytes=item.allocated_bytes,
+                                unit=item.unit,
+                                manifest_digest=item.manifest_digest,
+                            )
+                            journal["entries"].append(pending_entry)
                             save_private(journal_path, journal)
-                            # Verify again at the syscall boundary; parent directory held open.
                             if (
                                 fingerprint(os.stat(source.name, dir_fd=parent, follow_symlinks=False))
                                 != item.fingerprint
@@ -153,12 +179,24 @@ class TrashStore:
                                 raise ValueError("File changed at execution")
                             rename_exclusive(source.name, token, parent, target)
                             after = os.stat(token, dir_fd=target, follow_symlinks=False)
-                            entry["fingerprint"] = asdict(fingerprint(after))
-                            entry["state"] = "staged"
+                            transition_entry(
+                                pending_entry,
+                                JournalState.STAGED,
+                                fingerprint_dict=asdict(fingerprint(after)),
+                            )
                             save_private(journal_path, journal)
                             result.moved += 1
                             result.staged_bytes += item.allocated_bytes
                     except (OSError, ValueError) as error:
+                        if (
+                            pending_entry is not None
+                            and parse_journal_state(pending_entry.get("state")) == JournalState.PENDING
+                        ):
+                            try:
+                                os.stat(pending_entry["file"], dir_fd=target, follow_symlinks=False)
+                            except FileNotFoundError:
+                                transition_entry(pending_entry, JournalState.ABORTED_UNMOVED)
+                                save_private(journal_path, journal)
                         reason = error if os.path.lexists(item.path) else ALREADY_GONE
                         result.failed.append(f"{item.path}: {reason}")
             return result
@@ -191,44 +229,118 @@ class TrashStore:
             batch = self.home / ".Trash" / f"jev-clean-{batch_id}"
             with directory_fd(batch) as trash:
                 for entry in journal["entries"]:
-                    if entry["state"] not in ("pending", "staged"):
-                        continue
                     try:
+                        if not isinstance(entry, dict):
+                            raise TypeError("Malformed journal entry")
+                        state_enum = parse_journal_state(entry.get("state"))
+                        if state_enum in (JournalState.RESTORED, JournalState.ABORTED_UNMOVED):
+                            continue
+                        if state_enum is None:
+                            raise ValueError("Invalid journal entry state")
                         path = Path(entry["source"])
                         self.validate_source(path)
                         if not re.fullmatch("[a-f0-9]{32}", entry["file"]):
                             raise ValueError("Invalid journal entry")
+                        old = Fingerprint(**entry["fingerprint"])
+                        is_directory = entry.get("unit") == "directory"
                         with directory_fd(path.parent) as parent:
+                            source_st: os.stat_result | None = None
                             try:
-                                os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                                source_st = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                             except FileNotFoundError:
-                                pass
-                            else:
-                                raise ValueError("Source exists; never overwrite")
-                            st = os.stat(entry["file"], dir_fd=trash, follow_symlinks=False)
-                            old = Fingerprint(**entry["fingerprint"])
-                            now = fingerprint(st)
-                            # Rename changes ctime. A crash after rename leaves a pending journal.
-                            if (now.device, now.inode, now.size, now.mtime_ns, now.uid, now.nlink) != (
-                                old.device,
-                                old.inode,
-                                old.size,
-                                old.mtime_ns,
-                                old.uid,
-                                old.nlink,
+                                source_st = None
+
+                            trash_st: os.stat_result | None = None
+                            try:
+                                trash_st = os.stat(entry["file"], dir_fd=trash, follow_symlinks=False)
+                            except FileNotFoundError:
+                                trash_st = None
+
+                            source_ok = False
+                            if source_st is not None and _matches_recorded_identity(source_st, old):
+                                if is_directory:
+                                    source_ok = bool(
+                                        stat.S_ISDIR(source_st.st_mode)
+                                        and entry.get("manifest_digest")
+                                        and tree_manifest(path)[0] == entry["manifest_digest"]
+                                    )
+                                else:
+                                    source_ok = stat.S_ISREG(source_st.st_mode)
+
+                            trash_ok = False
+                            corrupt_reason = "Staged file changed"
+                            if trash_st is not None:
+                                if not _matches_recorded_identity(trash_st, old):
+                                    corrupt_reason = "Staged file changed"
+                                elif trash_st.st_uid != operator_uid():
+                                    corrupt_reason = "Unsafe staged owner"
+                                elif is_directory:
+                                    if not stat.S_ISDIR(trash_st.st_mode) or not entry.get("manifest_digest"):
+                                        corrupt_reason = "Invalid staged directory manifest"
+                                    elif tree_manifest(batch / entry["file"])[0] != entry["manifest_digest"]:
+                                        corrupt_reason = "Staged resource changed"
+                                    else:
+                                        trash_ok = True
+                                elif not stat.S_ISREG(trash_st.st_mode):
+                                    corrupt_reason = "Unsafe staged file"
+                                else:
+                                    trash_ok = True
+
+                            same_hardlink = False
+                            if (
+                                not is_directory
+                                and source_st is not None
+                                and trash_st is not None
+                                and stat.S_ISREG(source_st.st_mode)
+                                and stat.S_ISREG(trash_st.st_mode)
+                                and source_st.st_uid == operator_uid()
+                                and (source_st.st_dev, source_st.st_ino)
+                                == (trash_st.st_dev, trash_st.st_ino)
+                                == (old.device, old.inode)
+                                and (source_st.st_size, source_st.st_mtime_ns, source_st.st_uid)
+                                == (old.size, old.mtime_ns, old.uid)
+                                and source_st.st_nlink == old.nlink + 1
                             ):
-                                raise ValueError("Staged file changed")
-                            if st.st_uid != operator_uid():
-                                raise ValueError("Unsafe staged owner")
-                            if entry.get("unit") == "directory":
-                                if not stat.S_ISDIR(st.st_mode) or not entry.get("manifest_digest"):
-                                    raise ValueError("Invalid staged directory manifest")
-                                if tree_manifest(batch / entry["file"])[0] != entry["manifest_digest"]:
-                                    raise ValueError("Staged resource changed")
+                                same_hardlink = True
+
+                            action = plan_entry_recovery(
+                                entry.get("state"),
+                                source_exists=source_st is not None,
+                                source_matches_fp=source_ok,
+                                trash_exists=trash_st is not None,
+                                trash_matches_fp=trash_ok,
+                                same_hardlink_inode=same_hardlink,
+                            )
+
+                            if action == RecoveryAction.SKIP_TERMINAL:
+                                continue
+                            if action == RecoveryAction.RECONCILE_UNMOVED:
+                                transition_entry(entry, JournalState.ABORTED_UNMOVED)
+                                save_private(journal_path, journal)
+                                continue
+                            if action == RecoveryAction.COMPLETE_RESTORED:
+                                transition_entry(entry, JournalState.RESTORED)
+                                save_private(journal_path, journal)
+                                result.moved += 1
+                                continue
+                            if action == RecoveryAction.UNLINK_DUPLICATE_TRASH:
+                                os.unlink(entry["file"], dir_fd=trash)
+                                transition_entry(entry, JournalState.RESTORED)
+                                save_private(journal_path, journal)
+                                result.moved += 1
+                                continue
+                            if action == RecoveryAction.ERR_SOURCE_EXISTS:
+                                raise ValueError("Source exists; never overwrite")
+                            if action == RecoveryAction.ERR_TRASH_MISSING:
+                                raise FileNotFoundError("Staged file missing in Trash")
+                            if action == RecoveryAction.ERR_TRASH_CORRUPT:
+                                raise ValueError(corrupt_reason)
+                            if action != RecoveryAction.RESTORE_FROM_TRASH:
+                                raise ValueError("Invalid journal entry state")
+
+                            if is_directory:
                                 rename_exclusive(entry["file"], path.name, trash, parent)
                             else:
-                                if not stat.S_ISREG(st.st_mode):
-                                    raise ValueError("Unsafe staged file")
                                 # Link is atomic and refuses an existing destination.
                                 os.link(
                                     entry["file"],
@@ -238,9 +350,14 @@ class TrashStore:
                                     follow_symlinks=False,
                                 )
                                 os.unlink(entry["file"], dir_fd=trash)
-                            entry["state"] = "restored"
+                            transition_entry(entry, JournalState.RESTORED)
                             save_private(journal_path, journal)
                             result.moved += 1
-                    except (OSError, ValueError) as error:
-                        result.failed.append(f"{entry['source']}: {error}")
+                    except (OSError, ValueError, TypeError, KeyError) as error:
+                        src_label = (
+                            entry.get("source", "<malformed-entry>")
+                            if isinstance(entry, dict)
+                            else "<malformed-entry>"
+                        )
+                        result.failed.append(f"{src_label}: {error}")
         return result

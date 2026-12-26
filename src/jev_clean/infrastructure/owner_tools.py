@@ -130,27 +130,54 @@ def store_path(run, argv):
     return path
 
 
-def managed_stores(executables=None, *, run=readonly_run):
+def managed_stores(executables=None, *, run=readonly_run, skip_primary: set[str] | None = None):
     """Every store an installed owner reports. Protection never depends on its help wording."""
     found = []
+    skipped = skip_primary or set()
     for name, executable in installed_owners(executables).items():
         interface = OWNER_INTERFACES[name]
-        for query in (interface["path"], *interface.get("managed", [])):
+        queries = (
+            list(interface.get("managed", []))
+            if name in skipped
+            else [interface["path"], *interface.get("managed", [])]
+        )
+        for query in queries:
             path = store_path(run, [executable, *query])
             if path is not None:
                 found.append(path)
     return found
 
 
+_DEFAULT_MANAGED_STORES = managed_stores
+
+
 def protected_stores(observations):
     """Stores no Trash move may enter, contain or sit inside."""
-    return sorted({PurePath(o["path"]) for o in observations} | {PurePath(p) for p in managed_stores()})
+    observed_owners = {o["owner"] for o in observations if "owner" in o and "path" in o}
+    extra = (
+        managed_stores(skip_primary=observed_owners)
+        if managed_stores is _DEFAULT_MANAGED_STORES
+        else managed_stores()
+    )
+    return sorted({PurePath(o["path"]) for o in observations} | {PurePath(p) for p in extra})
 
 
 def owner_observations(executables=None, *, run=readonly_run, active=active_owner):
     """Owner-native operations offered to the model; the help phrase gates only this offer."""
     out = []
-    for name, executable in installed_owners(executables).items():
+    owners = installed_owners(executables)
+    ps_snapshot: tuple[int, str, str] | None = None
+    if owners and active is active_owner:
+        ps_snapshot = readonly_run(["/bin/ps", "-axo", "pid,ppid,comm,args"])
+
+    def resolve_active(name: str) -> bool | None:
+        if ps_snapshot is not None:
+            if ps_snapshot[0]:
+                return None
+            return process_conflict(name, ps_snapshot[1], current_pid=os.getpid())
+        return active(name)
+
+    for name, executable in owners.items():
         interface = OWNER_INTERFACES[name]
         help_cmd = [executable, *interface["help"]]
         path = store_path(run, [executable, *interface["path"]])
@@ -161,7 +188,7 @@ def owner_observations(executables=None, *, run=readonly_run, active=active_owne
         normalized_help = " ".join(helptext.lower().split())
         if code or " ".join(phrase.lower().split()) not in normalized_help:
             continue
-        use = active(name)
+        use = resolve_active(name)
         activity = (
             "An active owner-tool process is observed; current cleanup conflict/needed objects require investigation."
             if use is True

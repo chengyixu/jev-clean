@@ -93,3 +93,15 @@ regressions:
   - id: ADAPTER-PROVISIONING-INTEGRITY
     symptom: The learned adapter is missing on a fresh install, or unverified, tampered or symlinked bytes reach the model path.
     observable_signal: tests/test_adapter_provisioning.py and tests/test_learned_adapter_integrity.py
+  - id: TRASH-JOURNAL-CRASH-RECOVERY
+    symptom: A pre-rename crash (`pending` with unmoved source) or mid-restore crash (`os.link` duplicate hardlink or post-unlink `staged`) strands `jev-clean restore` with `Source exists; never overwrite`, or a malformed entry aborts sibling restores.
+    observable_signal: tests/test_hardened_state_and_toctou.py and formal/tla/TrashJournalRecovery.tla
+  - id: ROOT-TRACE-DELETE-DESCRIPTOR-PINNING
+    symptom: Root `delete_traces` unlinks by full pathname after `lstat` instead of pinning an `O_NOFOLLOW` parent descriptor and unlinking via `dir_fd`.
+    observable_signal: tests/test_hardened_state_and_toctou.py::test_delete_traces_blocks_ancestor_symlink_swap_and_mid_flight_inode_swap
+  - id: TUI-WORKER-GENERATION-ISOLATION
+    symptom: Cancelling a scan/prepare and starting a new generation lets an older worker callback overwrite newer UI state, or `done` clips `Undo: jev-clean restore <batch_id>`.
+    observable_signal: tests/test_hardened_state_and_toctou.py and tests/test_tui_lifecycle_chaos.py and formal/tla/TuiWorkerLifecycle.tla
+  - id: RATTLE-LEGACY-ENGINE-PARITY
+    symptom: The AnTT-proved Rattle `MH_DYLIB` core diverges from `legacy_core.py`, or `--engine legacy` / `JEV_CLEAN_ENGINE=legacy` fails to propagate to worker threads or `traces` sudo re-exec.
+    observable_signal: tests/test_rattle_differential_properties.py and scripts/export_state_tables.py

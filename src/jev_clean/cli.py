@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from jev_clean.application.service import audit, execute_selection, load_plan, save_plan
+from jev_clean.domain import engine
 from jev_clean.infrastructure import native
 from jev_clean.infrastructure.model import verify_model_ready
 from jev_clean.infrastructure.operator import operator_home
@@ -26,6 +27,12 @@ from jev_clean.infrastructure.update import check_update, installed_version
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="jev-clean · Nexora — evidence-first macOS System Data review")
     p.add_argument("--version", action="version", version=installed_version())
+    p.add_argument(
+        "--engine",
+        choices=["rattle", "legacy"],
+        default=None,
+        help="Pure domain engine: 'rattle' (default AnTT-proved arm64-macos MH_DYLIB) or 'legacy' (pure Python)",
+    )
     sub = p.add_subparsers(dest="command")
     for name in ["clean", "status", "tui"]:
         cmd = sub.add_parser(name, help=f"{name.title()} (read-only unless explicitly confirmed)")
@@ -162,6 +169,7 @@ def dispatch(args: argparse.Namespace, home: Path) -> int:
         emit(
             {
                 "version": installed_version(),
+                "engine": engine.engine_diagnostics(),
                 "model": model_proof,
                 "platform": platform.system(),
                 "arch": platform.machine(),
@@ -211,10 +219,14 @@ def dispatch(args: argparse.Namespace, home: Path) -> int:
             if not sys.stdin.isatty():
                 raise ValueError("Type your password with `sudo jev-clean traces --confirm TRACES`")
             executable = shutil.which("jev-clean") or sys.argv[0]
-            os.execv(
-                "/usr/bin/sudo",
-                ["/usr/bin/sudo", "--", executable, "traces", "--confirm", "TRACES"],
+            sudo_argv = ["/usr/bin/sudo", "--", executable]
+            effective_engine = (
+                (getattr(args, "engine", None) or os.environ.get("JEV_CLEAN_ENGINE") or "").strip().lower()
             )
+            if effective_engine in ("rattle", "legacy"):
+                sudo_argv.extend(["--engine", effective_engine])
+            sudo_argv.extend(["traces", "--confirm", "TRACES"])
+            os.execv("/usr/bin/sudo", sudo_argv)
         confirm("TRACES", getattr(args, "confirm", None))
         found = discover_traces()
         emit({"found": len(found), **delete_traces(found)})
@@ -238,6 +250,9 @@ def main(argv: list[str] | None = None) -> int:
     terminate_on_sigterm()
     args = parser().parse_args(argv)
     try:
+        chosen_engine = (args.engine or os.environ.get("JEV_CLEAN_ENGINE") or "").strip() or None
+        if chosen_engine:
+            engine.set_engine(chosen_engine)
         home = operator_home() if os.geteuid() == 0 and args.command != "traces" else Path.home()
         locked = args.command in (None, "tui", "clean", "status", "apply") or (
             args.command == "doctor" and args.verify_model
@@ -250,3 +265,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         print(f"jev-clean: {error}", file=sys.stderr)
         return 1
+
+
+def main_legacy(argv: list[str] | None = None) -> int:
+    """Preserved pure-Python v0.4.4 entry point (`jev-clean-legacy`)."""
+    forwarded = ["--engine", "legacy", *(sys.argv[1:] if argv is None else argv)]
+    return main(forwarded)

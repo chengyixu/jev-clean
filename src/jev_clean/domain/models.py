@@ -127,11 +127,21 @@ class CategoryReport:
 
     @property
     def residual_bytes(self) -> int:
-        return self.used_bytes - self.system_bytes - sum(self.named.values())
+        from jev_clean.domain import engine
+
+        residual, _ = engine.category_discrepancy(
+            self.used_bytes, self.system_bytes, sum(self.named.values()), self.other_bytes
+        )
+        return residual
 
     @property
     def discrepancy_bytes(self) -> int:
-        return self.other_bytes - self.residual_bytes
+        from jev_clean.domain import engine
+
+        _, discrepancy = engine.category_discrepancy(
+            self.used_bytes, self.system_bytes, sum(self.named.values()), self.other_bytes
+        )
+        return discrepancy
 
 
 @dataclass
