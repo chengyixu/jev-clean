@@ -105,3 +105,12 @@ regressions:
   - id: RATTLE-LEGACY-ENGINE-PARITY
     symptom: The AnTT-proved Rattle `MH_DYLIB` core diverges from `legacy_core.py`, or `--engine legacy` / `JEV_CLEAN_ENGINE=legacy` fails to propagate to worker threads or `traces` sudo re-exec.
     observable_signal: tests/test_rattle_differential_properties.py and scripts/export_state_tables.py
+  - id: VENV-SUBDIR-ROLE-INHERITANCE
+    symptom: A subdirectory inside a PEP 405 Python virtual environment (such as `.venv/lib`) inherits `CACHEDIR.TAG` from `.venv` via `observe_disposal` without inheriting `python-virtualenv` from `.venv/pyvenv.cfg`, causing the venv's `lib/` tree to be proposed for Trash.
+    observable_signal: tests/test_observation_v10.py::test_subdirectory_inside_python_virtualenv_inherits_virtualenv_role
+  - id: OWNER-HELP-DRIFT-AND-STDERR
+    symptom: `uv 0.13+` reworded `uv cache prune --help` and `xcrun simctl help delete` writes help text to `stderr`, causing valid installed owner-native cleanup contracts to be silently skipped.
+    observable_signal: tests/test_owner_v10.py::test_uv_013_help_wording_offers_owner_prune_operation and tests/test_owner_v10.py::test_simctl_unavailable_device_cleanup_is_observed_without_touching_available_devices
+  - id: CLEAN-VIEW-ISOLATION
+    symptom: Owner-native commands mix into Trash file checkboxes or inflate proposed Trash bytes, or read-only Needs review rows become selectable for deletion.
+    observable_signal: tests/test_actual_file_checklist.py and tests/test_clean_views_tui.py

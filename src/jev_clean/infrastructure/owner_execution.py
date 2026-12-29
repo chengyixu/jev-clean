@@ -5,28 +5,20 @@ import subprocess
 from pathlib import Path
 
 from jev_clean.infrastructure import owner_tools
+from jev_clean.infrastructure.operator import as_operator
 from jev_clean.infrastructure.scanner import fingerprint, no_symlink_ancestors
 
 
 def _as_operator(argv: list[str]) -> list[str]:
-    """npm/uv/pip must run as the invoking user. Root would prune /var/root, not their cache."""
-    if os.geteuid() != 0:
-        return argv
-    user = os.environ.get("SUDO_USER") or ""
-    if not user or user == "root":
-        raise ValueError("Run sudo jev-clean from your user account. A root shell has no home to clean.")
-    return ["/usr/bin/sudo", "-u", user, "-H", "--", *argv]
+    return as_operator(argv)
 
 
-def prune_selected(item, *, runner=subprocess.run):
+def prune_selected(item, *, runner=subprocess.run, home: Path | None = None):
     if item.operation != "owner_prune" or item.owner_tool not in owner_tools.OWNER_INTERFACES:
         raise ValueError("Unsupported owner operation")
+    observations = owner_tools.observe_owners(home=home)
     observation = next(
-        (
-            r
-            for r in owner_tools.owner_observations()
-            if r["owner"] == item.owner_tool and r["path"] == item.path
-        ),
+        (r for r in observations if r["owner"] == item.owner_tool and r["path"] == item.path),
         None,
     )
     if observation is None:

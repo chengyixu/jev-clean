@@ -15,11 +15,11 @@ from typing import Any, BinaryIO
 from jev_clean.domain.models import Candidate, Decision, DiskNode
 from jev_clean.infrastructure.learned_cleanup import observed_state, predict_cleanup
 
-INPUT_CONTRACT = "learned-file-purpose-structural-observations-v9"
-CLEANUP_ADAPTER_ID = "jev-cleanup-laya-runtime-observations-v3"
-CLEANUP_ADAPTER_SHA256 = "5b65d16deeb20ac8c9e6ab43cb3c9fe4478896df8e2326e5744559797546bd33"
+INPUT_CONTRACT = "learned-file-purpose-structural-observations-v10"
+CLEANUP_ADAPTER_ID = "jev-cleanup-laya-runtime-observations-v4"
+CLEANUP_ADAPTER_SHA256 = "2ee300dee2fa27180ea8c1e939c78dd805f41a48cd161de596f51e29b5345da6"
 CLEANUP_ADAPTER_REPO = "ChengyiX/jev-clean-cleanup-adapter"
-CLEANUP_ADAPTER_REVISION = "4000ecc1423ba5b17694b14a631abe424a64b002"
+CLEANUP_ADAPTER_REVISION = "bed935513a0569b93d34b28599437d3be88b7910"
 MODEL_ID = "aac6fef/laya-mlx"
 MODEL_REVISION = "20aed815fc6acde75733882e7ec0e3f28aeb9717"
 MODEL_FILES = ["*.json", "*.safetensors", "encoder/*.json", "tokenizer/*.json", "LICENSE", "NOTICE"]

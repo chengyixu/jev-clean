@@ -65,14 +65,21 @@ def isolate_host_system_probes_and_owners(monkeypatch):
         return real_run(argv, timeout=timeout)
 
     real_installed_owners = owner_tools.installed_owners
+    real_installed_toolchains = owner_tools.installed_toolchains
 
     def hermetic_installed_owners(executables=None):
         if executables is None:
             return {}
         return real_installed_owners(executables)
 
+    def hermetic_installed_toolchains(executables=None):
+        if executables is None:
+            return {}
+        return real_installed_toolchains(executables)
+
     monkeypatch.setattr(native, "run", hermetic_run)
     monkeypatch.setattr(owner_tools, "installed_owners", hermetic_installed_owners)
+    monkeypatch.setattr(owner_tools, "installed_toolchains", hermetic_installed_toolchains)
 
 
 def prediction(choice="remove"):

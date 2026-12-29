@@ -102,8 +102,8 @@ def investigate_resources(
         # Owner-native actions are separate model proposals. Their allocated
         # stores remain Status rows; don't double-count their nested resource bytes.
         stats["owner_actions_assessed"] = 0
-        owner = [] if cancelled() else owner_tools.owner_observations()
-        owner_stores = owner_tools.protected_stores(owner)
+        owner = [] if cancelled() else owner_tools.observe_owners(home=home)
+        owner_stores = owner_tools.protected_stores(owner, home=home)
         if mode == "clean":
             for observation in owner:
                 if not wait_for_memory():

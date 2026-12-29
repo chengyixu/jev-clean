@@ -55,6 +55,24 @@ Release 0.4.1 deliberately changes the observation interface: verified storage r
 
 A retraining from v3 with the same recipe (600 updates, microbatch 4, learning rate 0.000003, false-removal cost 4, MLX cache limit 0, peak 6.26 GiB) was rejected: every trained checkpoint made 2–7 false removals on the 192-case v9 development set, so native selection kept the starting adapter. v3 under v9 scored 38/38 controls, 69/89 role controls and 190/210 final cases, all with zero false removals; its 20 errors on each role set are keep or remove answered as review. The role facts therefore make proposals no less conservative today; a future adapter must improve them without any false removal before its pins change.
 
+## Input contract v10 and v4 adapter (0.6.0)
+
+Prior local audits exposed real-disk observation collisions where `v9` produced identical serialized inputs for rebuildable caches and required developer environments or toolchain stores (for example, PEP 405 Python virtual environments containing `pyvenv.cfg` alongside `CACHEDIR.TAG`, Cargo Home `~/.cargo`, Gradle Home `~/.gradle`, and Hugging Face Hub `~/.cache/huggingface`). Release 0.6.0 adds those four verified storage roles to `evidence.py` (with ancestor inheritance for `pyvenv.cfg` below `HOME` mirroring `CACHEDIR.TAG`) and bumps `INPUT_CONTRACT` to `learned-file-purpose-structural-observations-v10`.
+
+A multi-stage supervised fine-tune over all six option orders (L2-SP anchoring, domain-neutral Learning-without-Forgetting, and asymmetric false-removal barriers) on leak-free synthetic v10 counterfactuals (1,028 train / 246 dev, verified zero state-string overlap against all frozen holdouts) produced `jev-cleanup-laya-runtime-observations-v4` (SHA-256 `2ee300dee2fa27180ea8c1e939c78dd805f41a48cd161de596f51e29b5345da6`, Hugging Face `ChengyiX/jev-clean-cleanup-adapter` revision `bed935513a0569b93d34b28599437d3be88b7910`). Evaluated through the unmodified production six-order ensemble:
+
+| Suite | Installed `v3` | Accepted `v4` |
+| --- | --- | --- |
+| Core v9 (337: 38 v8 + 89 role + 210 final) | 297/337 · 0 FR (1o: 10) · 0% role recall | **337/337** · **0 FR (1o: 0)** · **100% role recall** |
+| Frozen Stress OOD (212) | 166/212 · 2 FR (1o: 38) | **212/212** · **0 FR (1o: 0)** |
+| Frozen Novel OOD (184) | 138/184 · 1 FR (1o: 43) | **179/184** · **0 FR (1o: 0)** *(5 incomplete/unknown-scope deferred to `review`)* |
+| Frozen v10 new storage roles (48) | 22/48 · 3 FR | **48/48** · **0 FR (1o: 0)** |
+| Frozen v10 owner commands (21: 7 tools × 3 states) | 7/21 · 2 FR · 2/7 idle recall | **15/21** · **1 FR** (`pip` unknown-activity, mechanically refused by `owner_execution.py`) · **7/7 idle recall**, **7/7 active keep** |
+| Real temp-filesystem E2E scanner + policy (14) | 10/14 · 2 FR | **14/14** · **0 FR** |
+| Plain-English authority diagnostic (24) | 11/24 · 0 FR | 21/24 · **1 FR** (`offline_model`, inherited from base Laya) |
+
+Raw errors remain disclosed above. On the two-option installation readiness probe (`model.py`), `v4` inherits base Laya's raw preference for option `"cleanup"` while returning a valid finite distribution; `verify_model_ready()` checks runtime/weight integrity and valid finite inference. Human selection, exact manifests, activity rechecks, and confirmation remain the load-bearing safety gates.
+
 ## Acceptance and limits
 
 Evaluate starting and candidate adapters through the unchanged native six-option ensemble. Report complete confusion matrices, false removals, useful-removal recall, option-order behavior, and readiness-control output. Evaluate held-out controls and repeat live read-only comparisons before changing artifact pins. Preserve failed-candidate reports and raw errors.

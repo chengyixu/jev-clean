@@ -42,6 +42,16 @@ def operator_home() -> Path:
     return Path(record.pw_dir)
 
 
+def as_operator(argv: list[str]) -> list[str]:
+    """Run an owner tool as the invoking user. Root would target /var/root or fail Homebrew root checks."""
+    if os.geteuid() != 0:
+        return argv
+    user = os.environ.get("SUDO_USER") or ""
+    if not user or user == "root":
+        raise ValueError("Run sudo jev-clean from your user account. A root shell has no home to clean.")
+    return ["/usr/bin/sudo", "-u", user, "-H", "--", *argv]
+
+
 def hand_back(path: Path) -> None:
     """A file created while root belongs to the invoking user, so a later user run can open it."""
     if os.geteuid() != 0:

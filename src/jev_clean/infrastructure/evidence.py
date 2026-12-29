@@ -62,6 +62,22 @@ STORAGE_ROLES: dict[str, tuple[str, str]] = {
         "SSH or GnuPG key store",
         "Secure shell and GnuPG keys and configuration. A private key here can be the only copy and can grant access to other systems.",
     ),
+    "python-virtualenv": (
+        "Python virtual environment",
+        "PEP 405 pyvenv.cfg marks an installed Python virtual environment with interpreter configuration and installed packages. Removing it breaks projects or tools that depend on this environment.",
+    ),
+    "cargo-home": (
+        "Cargo Home",
+        "Rust Cargo stores installed binaries, registry packages, git checkouts and metadata here. Distinct from per-project target build output; removing installed binaries or offline crates can break tools and builds.",
+    ),
+    "gradle-home": (
+        "Gradle user home",
+        "Gradle stores downloaded dependencies, wrapper distributions, toolchains and daemon state here. Removing toolchains or cached offline dependencies can break builds.",
+    ),
+    "huggingface-cache": (
+        "Hugging Face Hub cache",
+        "Hugging Face Hub stores downloaded model weights, snapshots, refs and shared deduplicated blobs here. Blobs can be shared across revisions and required by local tools.",
+    ),
 }
 UNVERIFIED_CONTRACT = "No source establishes this resource's storage purpose."
 
@@ -83,7 +99,49 @@ _HOME_ROOTS: tuple[tuple[str, str], ...] = (
     ("Library/Mobile Documents", "icloud-drive"),
     (".ssh", "credential-store"),
     (".gnupg", "credential-store"),
+    (".cargo", "cargo-home"),
+    (".gradle", "gradle-home"),
+    (".cache/huggingface", "huggingface-cache"),
 )
+
+# Lower-sensitivity namespaces that a PEP 405 pyvenv.cfg marker overrides cleanly.
+_REBUILDABLE_OR_UNVERIFIED_ROLES = frozenset({"macos-cache", "macos-diagnostic-log"})
+
+
+def _has_pyvenv_cfg(path: Path) -> bool:
+    """Detect a real non-symlink PEP 405 pyvenv.cfg directly inside `path`."""
+    if not path.is_absolute() or ".." in path.parts:
+        return False
+    try:
+        with directory_fd(path) as fd:
+            st = os.stat("pyvenv.cfg", dir_fd=fd, follow_symlinks=False)
+            return stat.S_ISREG(st.st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _in_python_virtualenv(path: Path, home: Path) -> bool:
+    """Match PEP 405 pyvenv.cfg on `path` or any enclosing directory.
+
+    Mirrors `observe_disposal`'s ancestor walk for CACHEDIR.TAG so a child like
+    `.venv/lib` (under `HOME` or `/Library/Caches`) inherits `python-virtualenv`.
+    """
+    if not path.is_absolute() or ".." in path.parts:
+        return False
+    try:
+        st = path.lstat()
+        start = path if stat.S_ISDIR(st.st_mode) else path.parent
+    except OSError:
+        return False
+    under_home = start.is_relative_to(home)
+    for parent in (start, *start.parents):
+        if under_home and (parent == home or not parent.is_relative_to(home)):
+            break
+        if parent == parent.parent:
+            break
+        if _has_pyvenv_cfg(parent):
+            return True
+    return False
 
 
 def name_token(name: str) -> str:
@@ -121,7 +179,17 @@ def observe_storage_role(path: Path, home: Path) -> dict[str, str]:
         roots.append((home.joinpath(*parts[:5]), "macos-cache"))
     for root, role in roots:
         if path.is_relative_to(root):
+            if role in _REBUILDABLE_OR_UNVERIFIED_ROLES and _in_python_virtualenv(path, home):
+                return {
+                    "storage_namespace": "python-virtualenv",
+                    "namespace_contract": STORAGE_ROLES["python-virtualenv"][1],
+                }
             return {"storage_namespace": role, "namespace_contract": STORAGE_ROLES[role][1]}
+    if _in_python_virtualenv(path, home):
+        return {
+            "storage_namespace": "python-virtualenv",
+            "namespace_contract": STORAGE_ROLES["python-virtualenv"][1],
+        }
     return {"storage_namespace": "unverified", "namespace_contract": UNVERIFIED_CONTRACT}
 
 

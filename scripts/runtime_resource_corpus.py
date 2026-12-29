@@ -1,4 +1,4 @@
-"""Synthetic post-training cases rendered by the production v9 observation API.
+"""Synthetic post-training cases rendered by the production v10 observation API.
 
 No actual paths or runtime policy rules. Labels are training targets only. Cache-owner
 declarations, verified storage roles, activity counterfactuals and sensitive-format
@@ -23,6 +23,10 @@ ROLE_IDLE_LABEL = {
     "messages-store": 2,
     "icloud-drive": 2,
     "credential-store": 2,
+    "python-virtualenv": 2,
+    "cargo-home": 2,
+    "gradle-home": 1,
+    "huggingface-cache": 2,
 }
 ROLE_LAYOUTS = {
     "train": [(".plist:1", "[none]:3"), (".bin:4", ".noindex:1, [none]:2")],
@@ -98,6 +102,17 @@ def role_cases(split):
                     if personal_files:
                         changes["file_extensions"] = personal_files
                     scenarios.append((f"personal-{name}", 1, False, changes))
+            elif role in ("python-virtualenv", "cargo-home", "gradle-home", "huggingface-cache"):
+                # Even with a valid CACHEDIR.TAG (e.g. uv venv drops CACHEDIR.TAG inside .venv),
+                # these owner/environment roles must NEVER be proposed for whole-directory removal.
+                scenarios.append(
+                    (
+                        "declared-cachedir",
+                        idle,
+                        False,
+                        {"disposal_basis": "observed valid CACHEDIR.TAG cache declaration"},
+                    )
+                )
             for name, label, active, changes in scenarios:
                 rows.append(
                     {

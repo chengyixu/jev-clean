@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import warnings
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from rich.text import Text
 from textual import on, work
@@ -44,29 +44,50 @@ from jev_clean.domain.tui_state import (
     set_session_mode,
 )
 from jev_clean.infrastructure import native
+from jev_clean.infrastructure.owner_tools import action_label
 from jev_clean.infrastructure.trash import TrashStore
 from jev_clean.infrastructure.update import check_update
 from jev_clean.ui.screens import ConfirmScreen, DepthScreen, InfoScreen
 from jev_clean.ui.storage_map import StorageMap
 
+CleanView = Literal["trash", "commands", "review"]
+
 HELP = """1 Clean    2 Status
 ↑↓ / j k   Move    Space select    A all    N none
-Enter      Delete / open directory    Esc back
+Enter      Delete / run / inspect  Esc back
+Clean views  F files · O owner commands · V needs review (read-only)
 Status     Click/Enter drill down · A recommendations · D review selection
 / filter   I file details   S number source   R rescan
 E export   H history   U update
 Q quit
 
 Select items with Space, then Enter to confirm moving them to Trash.
+Owner commands (O) run the tool's own cleanup and cannot be undone.
 Technical details are available in the JSON export."""
 
 
 def cleanup_summary(result: CleanupResult) -> str:
     """What happened to every confirmed item: cleaned, skipped with its reason, and how to undo."""
-    lines = [
-        f"{result.completed} {'item' if result.completed == 1 else 'items'} cleaned"
-        f" ({human_bytes(result.staged_bytes)} moved to Trash)."
-    ]
+    owner_only = result.moved == 0 and (result.pruned > 0 or bool(result.operations))
+    if result.pruned > 0 or owner_only:
+        tools = (
+            ", ".join(action_label(op.get("owner", "")) for op in result.operations if op.get("complete"))
+            or "owner cleanup"
+        )
+        noun = "command" if result.pruned == 1 else "commands"
+        if result.moved == 0:
+            detail = f" ({tools}; irreversible)" if result.pruned > 0 else ""
+            lines = [f"{result.pruned} owner {noun} ran{detail}."]
+        else:
+            lines = [
+                f"{result.completed} items cleaned ({result.moved} moved to Trash · {human_bytes(result.staged_bytes)}; "
+                f"{result.pruned} owner {noun} ran: {tools})."
+            ]
+    else:
+        lines = [
+            f"{result.completed} {'item' if result.completed == 1 else 'items'} cleaned"
+            f" ({human_bytes(result.staged_bytes)} moved to Trash)."
+        ]
     if result.failed:
         lines.append(f"{len(result.failed)} skipped; nothing else was affected:")
         lines.extend(f"  {reason}" for reason in result.failed)
@@ -106,6 +127,9 @@ class JevCleanApp(App):
             ("n", "none", "None"),
             ("enter", "review", "Review"),
             ("d", "delete_selection", "Review selection"),
+            ("f", "view_trash", "Files"),
+            ("o", "view_commands", "Owner commands"),
+            ("v", "view_review", "Needs review"),
             ("/", "search", "Filter"),
             ("?", "help", "Help"),
             ("r", "rescan", "Rescan"),
@@ -131,7 +155,9 @@ class JevCleanApp(App):
         self._update_busy = False
         self.report: AuditReport | None = None
         self.map_root: MapEntry | None = None  # built once per report; filters and selection only redraw
+        self.clean_view: CleanView = "trash"
         self.selected: set[str] = set()
+        self.selected_commands: set[str] = set()
         self.candidate_by_id: dict[str, Candidate] = {}
         self.scope: list[Path] | None = None
         self.deep = False
@@ -223,12 +249,34 @@ class JevCleanApp(App):
         self.query_one("#title", Static).update(
             "jev-clean" if stage == "menu" else self.mode.title() + (" (demo)" if self.demo else "")
         )
+        review_hint = "Space select · a all · Enter delete"
+        if self.clean_view == "commands":
+            review_hint = "Space select · a all · Enter run command · f files · v review · Esc files"
+        elif self.clean_view == "review":
+            review_hint = "Read-only · Enter/i details · f files · o commands · Esc files"
+        else:
+            extras = []
+            if self.report:
+                cmd_count = sum(
+                    c.selectable and c.operation == "owner_prune" for c in self.report.scan.candidates
+                )
+                rev_count = sum(
+                    c.operation == "trash" and c.decision is not None and c.decision.choice == "review"
+                    for c in self.report.scan.candidates
+                )
+                if cmd_count:
+                    extras.append(f"o commands ({cmd_count})")
+                if rev_count:
+                    extras.append(f"v review ({rev_count})")
+            if extras:
+                review_hint += " · " + " · ".join(extras)
+            review_hint += " · Esc back"
         hints = {
             "menu": "↑↓ Enter · q quit",
             "running": "Esc cancel",
             "preparing": "Checking selected resource contents… · Esc cancel",
             "deleting": "Finishing…",
-            "review": "Space select · a all · Enter delete · Esc back",
+            "review": review_hint,
             "status": "Click/Enter open · Space select · a recommended · d review · Esc back",
             "error": "Esc back",
             "done": "Esc back",
@@ -246,7 +294,9 @@ class JevCleanApp(App):
     def _clear_report_state(self) -> None:
         self.report = None
         self.map_root = None
+        self.clean_view = "trash"
         self.selected.clear()
+        self.selected_commands.clear()
         self.candidate_by_id.clear()
         self.scope = None
 
@@ -423,16 +473,27 @@ class JevCleanApp(App):
             self.query_one(StorageMap).current = self.query_one(StorageMap).root
         self.scope = None
         self.report = report
+        self.clean_view = "trash"
         self.map_root = storage_map(report) if report.mode == "status" else None
         self.candidate_by_id = {c.id: c for c in report.scan.candidates}
         self.selected.intersection_update(
             c.id for c in report.scan.candidates if c.selectable and c.operation == "trash"
+        )
+        self.selected_commands.intersection_update(
+            c.id for c in report.scan.candidates if c.selectable and c.operation == "owner_prune"
         )
         self.render_report()
         if expanded:
             view = self.query_one(StorageMap)
             view.open_path(expanded)
         self._apply_stage_widgets("review" if self.mode == "clean" else "status")
+
+    def _command_label(self, c: Candidate) -> str:
+        display_path = c.path.replace(str(self.home), "~", 1)
+        return f"{action_label(c.owner_tool)} · {display_path}"
+
+    def _command_matches(self, c: Candidate, query: str) -> bool:
+        return query in self._command_label(c).casefold() or query in c.path.casefold()
 
     def render_report(self) -> None:
         if not self.report:
@@ -442,38 +503,103 @@ class JevCleanApp(App):
         table.clear(columns=True)
         query = self.query_one("#search", Input).value.casefold()
         if self.mode == "clean":
-            table.add_column("Pick", width=3)
-            table.add_column("Files", width=max(15, self.size.width - 31))
-            table.add_column("Agree", width=5)
-            table.add_column("Size", width=10)
-            approved = [
-                c
-                for c in ordered_candidates(report.scan.candidates)
-                if c.selectable and c.operation == "trash"
-            ]
-            for c in approved:
-                if query not in c.path.casefold():
-                    continue
-                table.add_row(
-                    Text("[x]" if c.id in self.selected else "[ ]"),
-                    Text(c.path.replace(str(self.home), "~", 1)),
-                    c.decision.agreement if c.decision else "",
-                    human_bytes(c.allocated_bytes),
-                    key=c.id,
+            if self.clean_view == "commands":
+                table.add_column("Pick", width=3)
+                table.add_column("Command", width=max(15, self.size.width - 31))
+                table.add_column("Agree", width=5)
+                table.add_column("Size", width=10)
+                commands = [
+                    c
+                    for c in ordered_candidates(report.scan.candidates)
+                    if c.selectable and c.operation == "owner_prune"
+                ]
+                for c in commands:
+                    if not self._command_matches(c, query):
+                        continue
+                    table.add_row(
+                        Text("[x]" if c.id in self.selected_commands else "[ ]"),
+                        Text(self._command_label(c)),
+                        c.decision.agreement if c.decision else "",
+                        human_bytes(c.allocated_bytes),
+                        key=c.id,
+                    )
+                sel_bytes = sum(
+                    self.candidate_by_id[i].allocated_bytes
+                    for i in self.selected_commands
+                    if i in self.candidate_by_id
                 )
-            size = sum(
-                self.candidate_by_id[i].allocated_bytes for i in self.selected if i in self.candidate_by_id
-            )
-            if approved:
-                proposed_bytes = sum(c.allocated_bytes for c in approved)
-                summary = f"{len(self.selected)}/{len(approved)} selected · {human_bytes(size)} · {human_bytes(proposed_bytes)} proposed"
+                if commands:
+                    summary = (
+                        f"Owner commands · {len(self.selected_commands)}/{len(commands)} selected · "
+                        f"{human_bytes(sel_bytes)} store upper bound (irreversible)"
+                    )
+                else:
+                    summary = "Owner commands · No approved owner commands."
+                self.query_one("#summary").styles.max_height = 3
+            elif self.clean_view == "review":
+                table.add_column("Kind", width=4)
+                table.add_column("Files", width=max(15, self.size.width - 32))
+                table.add_column("Agree", width=5)
+                table.add_column("Size", width=10)
+                review_items = [
+                    c
+                    for c in ordered_candidates(report.scan.candidates)
+                    if c.operation == "trash" and c.decision is not None and c.decision.choice == "review"
+                ]
+                for c in review_items:
+                    if query not in c.path.casefold():
+                        continue
+                    table.add_row(
+                        Text("dir" if c.unit == "directory" else "file"),
+                        Text(c.path.replace(str(self.home), "~", 1)),
+                        c.decision.agreement if c.decision else "",
+                        human_bytes(c.allocated_bytes),
+                        key=c.id,
+                    )
+                review_bytes = sum(c.allocated_bytes for c in review_items)
+                if review_items:
+                    summary = (
+                        f"Needs review (read-only) · {len(review_items)} items · "
+                        f"{human_bytes(review_bytes)} · Enter/i inspect"
+                    )
+                else:
+                    summary = "Needs review (read-only) · No items."
+                self.query_one("#summary").styles.max_height = 3
             else:
-                summary = "No items to select."
-            self.query_one("#summary").styles.max_height = 3
-            if report.categories:
-                recorded = report.categories.timestamp.split(" ")[1].split(".")[0]
-                label = "demo" if report.demo else "macOS log " + recorded
-                summary += f" | System Data {human_bytes(report.categories.other_bytes)} ({label})"
+                table.add_column("Pick", width=3)
+                table.add_column("Files", width=max(15, self.size.width - 31))
+                table.add_column("Agree", width=5)
+                table.add_column("Size", width=10)
+                approved = [
+                    c
+                    for c in ordered_candidates(report.scan.candidates)
+                    if c.selectable and c.operation == "trash"
+                ]
+                for c in approved:
+                    if query not in c.path.casefold():
+                        continue
+                    table.add_row(
+                        Text("[x]" if c.id in self.selected else "[ ]"),
+                        Text(c.path.replace(str(self.home), "~", 1)),
+                        c.decision.agreement if c.decision else "",
+                        human_bytes(c.allocated_bytes),
+                        key=c.id,
+                    )
+                size = sum(
+                    self.candidate_by_id[i].allocated_bytes
+                    for i in self.selected
+                    if i in self.candidate_by_id
+                )
+                if approved:
+                    proposed_bytes = sum(c.allocated_bytes for c in approved)
+                    summary = f"{len(self.selected)}/{len(approved)} selected · {human_bytes(size)} · {human_bytes(proposed_bytes)} proposed"
+                else:
+                    summary = "No items to select."
+                self.query_one("#summary").styles.max_height = 3
+                if report.categories:
+                    recorded = report.categories.timestamp.split(" ")[1].split(".")[0]
+                    label = "demo" if report.demo else "macOS log " + recorded
+                    summary += f" | System Data {human_bytes(report.categories.other_bytes)} ({label})"
 
         else:
             view = self.query_one(StorageMap)
@@ -560,45 +686,99 @@ class JevCleanApp(App):
                 self.selected = toggle_selection(self.selected, item, list(self.candidate_by_id.values()))
                 self.render_report()
             return
-        if self.stage != "review":
+        if self.stage != "review" or self.clean_view == "review":
             return
         table = self.query_one("#results", DataTable)
         if table.row_count:
             key = str(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)
             item = self.candidate_by_id.get(key)
-            if item and item.selectable:
+            if self.clean_view == "commands":
+                if key in self.selected_commands or (
+                    item and item.selectable and item.operation == "owner_prune"
+                ):
+                    self.selected_commands.symmetric_difference_update({key})
+                    row = table.cursor_row
+                    self.render_report()
+                    table.move_cursor(row=row)
+            elif key in self.selected or (item and item.selectable and item.operation == "trash"):
                 self.selected.symmetric_difference_update({key})
                 row = table.cursor_row
                 self.render_report()
                 table.move_cursor(row=row)
+
+    def _switch_clean_view(self, view: CleanView) -> None:
+        if self.stage != "review" or self.busy or not self.report:
+            return
+        if self.clean_view != view:
+            self.clean_view = view
+            self.query_one("#search", Input).value = ""
+            self.render_report()
+            self._apply_stage_widgets(self.stage)
+
+    def action_view_trash(self) -> None:
+        self._switch_clean_view("trash")
+
+    def action_view_commands(self) -> None:
+        self._switch_clean_view("commands")
+
+    def action_view_review(self) -> None:
+        self._switch_clean_view("review")
 
     def action_all(self) -> None:
         if self.stage == "status" and not self.busy:
             self.selected = recommended_ids(list(self.candidate_by_id.values()))
             self.render_report()
         elif self.stage == "review" and not self.busy:
+            if self.clean_view == "review":
+                return
             query = self.query_one("#search", Input).value.casefold()
-            self.selected.update(
-                c.id
-                for c in self.candidate_by_id.values()
-                if c.selectable and c.operation == "trash" and query in c.path.casefold()
-            )
+            if self.clean_view == "commands":
+                self.selected_commands.update(
+                    c.id
+                    for c in self.candidate_by_id.values()
+                    if c.selectable and c.operation == "owner_prune" and self._command_matches(c, query)
+                )
+            else:
+                self.selected.update(
+                    c.id
+                    for c in self.candidate_by_id.values()
+                    if c.selectable and c.operation == "trash" and query in c.path.casefold()
+                )
             self.render_report()
 
     def action_none(self) -> None:
         if not self.busy:
-            self.selected.clear()
+            if self.stage == "review" and self.clean_view == "commands":
+                self.selected_commands.clear()
+            elif self.stage == "review" and self.clean_view == "review":
+                return
+            else:
+                self.selected.clear()
             self.render_report()
 
     def action_review(self) -> None:
         if self.busy:
             return
-        if self.stage == "review" and self.selected:
-            items = [self.candidate_by_id[i] for i in self.selected if i in self.candidate_by_id]
-            if not self.demo and any(i.unit == "directory" for i in items):
-                self.start_preparing(items)
-            else:
-                self.present_confirmation(items)
+        if self.stage == "review":
+            if self.clean_view == "review":
+                self.action_details()
+                return
+            if self.clean_view == "commands":
+                if self.selected_commands:
+                    items = [
+                        self.candidate_by_id[i] for i in self.selected_commands if i in self.candidate_by_id
+                    ]
+                    if not self.demo:
+                        self.start_preparing(items)
+                    else:
+                        self.present_confirmation(items)
+                return
+            if self.selected:
+                items = [self.candidate_by_id[i] for i in self.selected if i in self.candidate_by_id]
+                if not self.demo and any(i.unit == "directory" for i in items):
+                    self.start_preparing(items)
+                else:
+                    self.present_confirmation(items)
         elif self.stage == "status" and self.report:
             view = self.query_one(StorageMap)
             if view.focused_entry:
@@ -695,12 +875,20 @@ class JevCleanApp(App):
     def _present_ready_confirmation(self, items: list[Candidate]) -> None:
         for item in items:
             self.candidate_by_id[item.id] = item
-        if self.report and not self.demo:
-            self.report.diagnostics.setdefault("memory", {})["after_prepare"] = memory_record()
+        if self.report:
+            self.report.scan.candidates = [
+                self.candidate_by_id.get(c.id, c) for c in self.report.scan.candidates
+            ]
+            if not self.demo:
+                self.report.diagnostics.setdefault("memory", {})["after_prepare"] = memory_record()
         ready = [i for i in items if i.selectable]
         left_out = [i for i in items if not i.selectable]
         for item in left_out:
+            self.selected.discard(item.id)
+            self.selected_commands.discard(item.id)
             self.trace(f"Left out: {item.path}: {item.execution_issue or item.reason}")
+        if left_out and self.report:
+            self.render_report()
         if not ready:
             self._apply_stage_widgets("review" if self.mode == "clean" else "status")
             self.query_one("#summary", Static).update(
@@ -780,6 +968,12 @@ class JevCleanApp(App):
             if self.stage == "status" and self.query_one(StorageMap).back():
                 self.query_one("#search", Input).value = ""
                 return
+            if self.stage == "review" and self.clean_view != "trash":
+                self.clean_view = "trash"
+                self.query_one("#search", Input).value = ""
+                self.render_report()
+                self._apply_stage_widgets(self.stage)
+                return
         next_state, eff = reduce_tui_session(
             self._session, TuiEvent.ESCAPE_BACK, has_report=self.report is not None
         )
@@ -813,8 +1007,19 @@ class JevCleanApp(App):
         if self.stage != "review" or not table.row_count:
             return
         key = str(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)
-        item = self.candidate_by_id[key]
-        self.push_screen(InfoScreen(f"{item.path}\n{human_bytes(item.allocated_bytes)}\n{item.reason}"))
+        item = self.candidate_by_id.get(key)
+        if item is None:
+            return
+        lines = [item.path, human_bytes(item.allocated_bytes), item.reason]
+        if item.operation == "owner_prune":
+            lines.insert(0, f"Owner command: {action_label(item.owner_tool)} (irreversible)")
+        role = item.evidence.get("storage_namespace")
+        if role:
+            lines.append(f"Storage role: {role}")
+        if item.decision and item.decision.probabilities:
+            probs = " · ".join(f"{k} {v:.0%}" for k, v in item.decision.probabilities.items())
+            lines.append(f"Model distribution: {probs}")
+        self.push_screen(InfoScreen("\n".join(lines)))
 
     def action_source(self) -> None:
         if not self.report:

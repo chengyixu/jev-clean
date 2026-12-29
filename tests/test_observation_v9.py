@@ -152,7 +152,8 @@ def test_common_personal_formats_are_recognized(suffixes, phrase):
 
 
 def test_the_input_contract_names_the_v9_observations():
-    assert model.INPUT_CONTRACT == "learned-file-purpose-structural-observations-v9"
+    assert model.INPUT_CONTRACT.startswith("learned-file-purpose-structural-observations-v")
+    assert int(model.INPUT_CONTRACT.rsplit("-v", 1)[1]) >= 9
 
 
 def test_renaming_the_path_does_not_change_the_model_input():

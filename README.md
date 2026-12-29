@@ -2,9 +2,9 @@
 
 # jev-clean · Nexora
 
-**Release 0.5.0 — Proved Rattle `MH_DYLIB` functional core on Apple Silicon (with the pure-Python engine preserved via `jev-clean-legacy` / `--engine legacy`), single-owner Trash journal crash recovery and TUI worker generation state machines, `O_NOFOLLOW` descriptor-pinned root trace deletion, and machine-checked Lean 4 / TLA+ / AnTT invariants.** 0.4.4 made `sudo jev-clean` run on your home rather than `/var/root`. 0.4.3 added aged system traces, one archive inside a mixed folder, and npm/uv/pip caches through the tool's own command. 0.4.2 stopped one vanished item from aborting a cleanup. 0.4.1 fixed runaway model memory. Built on 0.4.0: interactive Status treemap, actual-path Clean and a learned cleanup adapter. Command actions are not file rows and command-store allocation is excluded from proposed file totals. Native parallel measurements replace millions of per-file model calls. See [ADR 0006](docs/adr/0006-resource-first-cleanup.md).
+**Release 0.6.0 — v10 observations (`pyvenv.cfg` PEP 405 Python virtual environments plus canonical `~/.cargo`, `~/.gradle`, and `~/.cache/huggingface` roles), v4 learned Laya adapter (`337/337` core v9 including Xcode DerivedData & DeviceSupport, `212/212` Stress OOD, `48/48` new v10 roles, `14/14` real-filesystem E2E with zero false removals), expanded owner-native interfaces (`uv 0.13+`, `brew cleanup`, `xcrun simctl delete unavailable`, plus managed-store protection for `cargo`/`gradle`), and separate Clean TUI views (`F` Trash files, `O` Owner commands, `V` read-only Needs review).** Built on 0.5.0: AnTT-proved Rattle `MH_DYLIB` functional core on Apple Silicon (with pure-Python `legacy` engine preserved via `jev-clean-legacy` / `--engine legacy`), single-owner Trash journal crash recovery and TUI worker generation state machines, `O_NOFOLLOW` descriptor-pinned root trace deletion, and Lean 4 / TLA+ / AnTT formal checks. Command actions are never mixed into file checkboxes and command-store allocation never inflates proposed Trash file totals. See [ADR 0006](docs/adr/0006-resource-first-cleanup.md).
 
-**Learned adapter:** cleanup judgments use the v3 learned Laya adapter, published at [ChengyiX/jev-clean-cleanup-adapter](https://huggingface.co/ChengyiX/jev-clean-cleanup-adapter) and pinned by revision and SHA-256. jev-clean downloads and verifies it automatically; there is no manual model setup and no model-free fallback. Authored native controls and remaining single-order errors are recorded in [Post-training research](docs/POSTTRAINING-PARITY.md). Custom roots and Status drill-down remain the way to expose a smaller resource inside a mixed parent.
+**Learned adapter:** cleanup judgments use the v4 learned Laya adapter (`jev-cleanup-laya-runtime-observations-v4`), published at [ChengyiX/jev-clean-cleanup-adapter](https://huggingface.co/ChengyiX/jev-clean-cleanup-adapter) and pinned by revision and SHA-256. jev-clean downloads and verifies it automatically; there is no manual model setup and no model-free fallback. Authored native controls and remaining errors are recorded in [Post-training research](docs/POSTTRAINING-PARITY.md). Custom roots and Status drill-down remain the way to expose a smaller resource inside a mixed parent.
 
 **Clean the mysterious “System Data” on your Mac—with a local model doing the investigation.**
 
@@ -85,7 +85,7 @@ It keeps that accounting separate from filesystem allocation. Nested directories
 Requires **Apple Silicon macOS** and `python3` to run the installer. It provisions uv if needed, an isolated Python 3.12 app environment, and the required model automatically. The underlying MLX runtime declares macOS 14+ support; live inference is tested here on macOS 27.0. Intel Macs and Linux cannot run the application model.
 
 ```bash
-d="$(mktemp -d)" && curl -fL https://github.com/chengyixu/jev-clean/releases/download/v0.5.0/install.py -o "$d/install.py" && python3 "$d/install.py"
+d="$(mktemp -d)" && curl -fL https://github.com/chengyixu/jev-clean/releases/download/v0.6.0/install.py -o "$d/install.py" && python3 "$d/install.py"
 jev-clean
 ```
 
@@ -135,10 +135,12 @@ jev-clean apply "$HOME/.local/state/jev-clean/review.json" \
 | `↑ ↓` or `j k` | Navigate |
 | `← →`, then `Enter` | Choose Yes/No in the sudo and deletion questions |
 | `S` | Show exact native System Data bytes, source and recorded timestamp |
-| `Space` | Toggle a model-approved, safety-checked file |
-| `A` / `N` | Clean: all visible approved; Status: all known approved actual paths / none |
+| `Space` | Toggle a model-approved, safety-checked item (read-only in Needs review) |
+| `A` / `N` | Clean: all visible approved in current view / none; Status: all known approved actual paths / none |
+| `F` / `O` / `V` | Clean views: Trash files (default) / Owner commands (separate selection) / Needs review (read-only) |
 | `/` | Filter paths |
-| `Enter` | Clean: confirm selected paths; Status: open the focused category/directory |
+| `Enter` | Clean: confirm selected files or owner commands (inspect in Needs review); Status: open the focused category/directory |
+| `I` | Inspect details, storage role, and model distribution for the focused item |
 | `D` | Status: review selected paths; No is the final dialog default |
 | `R` | New model investigation |
 | `E` | Export private report |

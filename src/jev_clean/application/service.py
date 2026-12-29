@@ -319,8 +319,8 @@ def _refresh_selection(
     home = home or Path.home()
     evidence = EvidenceCollector(home)
     handles = native.open_files()
-    owners = owner_tools.owner_observations()
-    owner_stores = owner_tools.protected_stores(owners)
+    owners = owner_tools.observe_owners(home=home)
+    owner_stores = owner_tools.protected_stores(owners, home=home)
 
     def refresh(item: Candidate) -> Candidate:
         path = Path(item.path)
@@ -419,7 +419,7 @@ def execute_selection(items: list[Candidate], *, home: Path | None = None) -> Cl
         if item.operation != "owner_prune":
             continue
         try:
-            record = prune_selected(item)
+            record = prune_selected(item, home=home)
             result.operations.append(record)
             if record["complete"]:
                 result.pruned += 1
