@@ -99,7 +99,10 @@ PROTECTED_TOOLCHAIN_HOMES: dict[str, dict[str, str]] = {
 
 def action_label(owner):
     interface = OWNER_INTERFACES.get(owner)
-    return f"{owner} {' '.join(interface['action'])}" if interface else f"{owner} owner cleanup"
+    if not interface:
+        return f"{owner} owner cleanup"
+    prefix = interface["binary"] if interface["action"][:1] == [owner] else owner
+    return f"{prefix} {' '.join(interface['action'])}"
 
 
 def readonly_run(argv):

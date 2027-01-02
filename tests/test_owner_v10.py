@@ -174,3 +174,11 @@ def test_cargo_and_gradle_homes_are_protected_managed_stores_when_installed(tmp_
         )
         == []
     )
+
+
+def test_action_label_renders_canonical_command_without_duplicate_subcommand():
+    assert owner_tools.action_label("simctl") == "xcrun simctl delete unavailable"
+    assert owner_tools.action_label("uv") == "uv cache prune"
+    assert owner_tools.action_label("brew") == "brew cleanup"
+    assert owner_tools.action_label("pip") == "pip cache purge"
+    assert owner_tools.action_label("unknown") == "unknown owner cleanup"
